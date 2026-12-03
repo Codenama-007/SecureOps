@@ -1,0 +1,132 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { ActivityPanel } from "@/components/chat/activity-panel";
+import { ChatSidebar } from "@/components/chat/chat-sidebar";
+import { ChatThread } from "@/components/chat/chat-thread";
+import { MessageComposer } from "@/components/chat/message-composer";
+import { ChevronDown, Menu } from "@/components/ui/icons";
+import type { ChatMessage } from "@/lib/types";
+import { cn, formatTime } from "@/lib/utils";
+
+export function ChatShell() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setSidebarOpen(false);
+        setActivityOpen(false);
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  function handleSend() {
+    const content = draft.trim();
+    if (!content) return;
+
+    setMessages((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        content,
+        time: formatTime(),
+      },
+    ]);
+    setDraft("");
+    inputRef.current?.focus();
+  }
+
+  function handleNewInvestigation() {
+    setMessages([]);
+    setDraft("");
+    setSidebarOpen(false);
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div className="flex h-dvh overflow-hidden bg-app text-ink">
+      <ChatSidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onNewInvestigation={handleNewInvestigation}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-app/90 px-4 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open sidebar"
+            aria-expanded={sidebarOpen}
+            aria-controls="chat-sidebar"
+            className="grid h-9 w-9 place-items-center rounded-md border border-line text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold text-ink">
+              New investigation
+            </h1>
+            <p className="truncate font-mono text-[10px] uppercase tracking-[0.14em] text-slate-500">
+              Demo workspace · AI not connected
+            </p>
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            <span className="hidden rounded-full border border-accent/25 bg-accent/[0.07] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-accent sm:inline-flex">
+              Demo
+            </span>
+            <button
+              type="button"
+              onClick={() => setActivityOpen((value) => !value)}
+              aria-expanded={activityOpen}
+              aria-controls="activity-panel"
+              className="inline-flex items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Activity
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 transition-transform",
+                  activityOpen && "rotate-180",
+                )}
+              />
+            </button>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 flex-1">
+          <main className="flex min-w-0 flex-1 flex-col">
+            <ChatThread
+              messages={messages}
+              onPickPrompt={(prompt) => {
+                setDraft(prompt);
+                inputRef.current?.focus();
+              }}
+            />
+            <MessageComposer
+              value={draft}
+              onChange={setDraft}
+              onSubmit={handleSend}
+              inputRef={inputRef}
+            />
+          </main>
+
+          <ActivityPanel
+            open={activityOpen}
+            onClose={() => setActivityOpen(false)}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
