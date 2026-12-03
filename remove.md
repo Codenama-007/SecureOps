@@ -1,0 +1,1 @@
+# Basically, remove the navbar that is there on the sign-in and login page. I don't understand why, if our login and registration pages both have a good, decent theme, the landing page theme is plain white. It doesn't give a cool look. 

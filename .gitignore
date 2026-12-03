@@ -1,0 +1,117 @@
+# ============================================
+# Root .gitignore for monorepo (client + server)
+# ============================================
+
+# ---------- Client (Next.js) ----------
+
+# Dependencies
+client/node_modules/
+client/.pnp
+client/.pnp.js
+client/.yarn/cache
+client/.yarn/unplugged
+client/.yarn/build-state.yml
+client/.yarn/install-state.gz
+client/.pnpm-store/
+
+# Next.js build output
+client/.next/
+client/out/
+client/build/
+client/dist/
+client/next-env.d.ts
+
+# TypeScript and Vercel
+client/*.tsbuildinfo
+client/.vercel
+
+# Client logs
+client/npm-debug.log*
+client/yarn-debug.log*
+client/yarn-error.log*
+client/pnpm-debug.log*
+
+# ---------- Server (FastAPI) ----------
+
+# Virtual environments and dependencies
+server/.venv/
+server/venv/
+server/env/
+server/ENV/
+server/__pypackages__/
+server/*.egg-info/
+server/.eggs/
+server/pip-wheel-metadata/
+server/.env
+
+
+# Python cache and build output
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+server/build/
+server/dist/
+
+# Test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Local data
+*.db
+*.sqlite
+*.sqlite3
+server/data/
+server/uploads/
+
+# Server logs
+server/logs/
+
+# ---------- Secrets (both folders) ----------
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+**/secrets/
+
+# ---------- Logs (both folders) ----------
+*.log
+
+# ---------- Editor and OS files ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ---------- Python environments ----------
+.python-version.local
+.python_history
+pip-wheel-metadata/
+
+# ---------- Python testing ----------
+.pytest_cache/
+.coverage.*
+coverage.xml
+
+# ---------- Frontend tooling ----------
+client/.turbo/
+client/.cache/
+client/.eslintcache/
+
+# ---------- Environment backups ----------
+.env.backup
+.env.bak
+.env.local
