@@ -1,7 +1,10 @@
-const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_URL ?? "").replace(
+  /\/+$/,
+  "",
+);
 
-export const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_API_BASE_URL
+export const OLLAMA_BASE_URL = (
+  process.env.NEXT_PUBLIC_OLLAMA_URL ?? "http://localhost:11434"
 ).replace(/\/+$/, "");
 
 export type ApiFieldErrors = Record<string, string>;
@@ -113,6 +116,73 @@ export async function postAuth(
       statusText: "Network Error",
       message: `Could not reach the backend at ${API_BASE_URL}. Make sure the FastAPI server is running.`,
       fieldErrors: {},
+    };
+  }
+}
+
+export async function fetchOllamaModels(): Promise<{
+  ok: boolean;
+  models: string[];
+  error?: string;
+}> {
+  try {
+    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
+      method: "GET",
+    });
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        models: [],
+        error: `Ollama returned ${response.status}`,
+      };
+    }
+
+    const data: unknown = await response.json().catch(() => null);
+    const rawModels =
+      data && typeof data === "object" && Array.isArray((data as { models?: unknown }).models)
+        ? (data as { models: unknown[] }).models
+        : [];
+
+    const models = rawModels
+      .map((item) =>
+        item && typeof item === "object" && typeof (item as { name?: unknown }).name === "string"
+          ? (item as { name: string }).name
+          : null,
+      )
+      .filter((name): name is string => Boolean(name));
+
+    return { ok: true, models };
+  } catch {
+    return {
+      ok: false,
+      models: [],
+      error: "Ollama is unavailable",
+    };
+  }
+}
+
+export async function postChat(
+  query: string,
+  model?: string,
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(model ? { query, model } : { query }),
+      credentials: "omit",
+    });
+
+    const data: unknown = await response.json().catch(() => null);
+    return {
+      ok: response.ok,
+      message: extractMessage(data, response.status),
+    };
+  } catch {
+    return {
+      ok: false,
+      message: `Could not reach the backend at ${API_BASE_URL}. Make sure the FastAPI server is running.`,
     };
   }
 }

@@ -5,16 +5,18 @@ Pydantic, but they do not create accounts, authenticate anyone, store data,
 or issue sessions. Every response is explicitly labelled as a demo.
 """
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from llm import generate_chat_response
 from schemas import (
     DemoResponse,
     HealthResponse,
     LoginRequest,
     RegisterRequest,
+    UserQuery,
 )
 
 app = FastAPI(
@@ -93,3 +95,16 @@ def login(payload: LoginRequest) -> DemoResponse:
             "was created."
         )
     )
+
+
+@app.post("/chat", response_model=DemoResponse, tags=["chat"])
+def chat(payload: UserQuery) -> DemoResponse:
+    """Send a validated chat query to the local Ollama model and return its reply."""
+    try:
+        reply = generate_chat_response(payload.query, model=payload.model)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Local LLM service is unavailable. Make sure Ollama is running.",
+        ) from exc
+    return DemoResponse(message=reply)

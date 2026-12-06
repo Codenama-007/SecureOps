@@ -7,11 +7,14 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { MessageComposer } from "@/components/chat/message-composer";
 import { ChevronDown, Menu } from "@/components/ui/icons";
 import type { ChatMessage } from "@/lib/types";
+import { postChat } from "@/lib/api";
 import { cn, formatTime } from "@/lib/utils";
 
 export function ChatShell() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [selectedModel, setSelectedModel] = useState("");
+  const [isSending, setIsSending] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -28,7 +31,7 @@ export function ChatShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  function handleSend() {
+  async function handleSend() {
     const content = draft.trim();
     if (!content) return;
 
@@ -43,6 +46,22 @@ export function ChatShell() {
     ]);
     setDraft("");
     inputRef.current?.focus();
+    setIsSending(true);
+
+    try {
+      const result = await postChat(content, selectedModel || undefined);
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "system",
+          content: result.message,
+          time: formatTime(),
+        },
+      ]);
+    } finally {
+      setIsSending(false);
+    }
   }
 
   function handleNewInvestigation() {
@@ -118,6 +137,9 @@ export function ChatShell() {
               onChange={setDraft}
               onSubmit={handleSend}
               inputRef={inputRef}
+              selectedModel={selectedModel}
+              onModelChange={setSelectedModel}
+              isSending={isSending}
             />
           </main>
 

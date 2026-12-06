@@ -89,3 +89,20 @@ class DemoResponse(BaseModel):
     """Generic response for demo-only endpoints."""
 
     message: str
+
+
+class UserQuery(BaseModel):
+    """Chat query payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=4000)
+    model: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Query must not be empty.")
+        return text
