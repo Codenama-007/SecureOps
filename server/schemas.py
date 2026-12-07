@@ -98,6 +98,7 @@ class UserQuery(BaseModel):
 
     query: str = Field(min_length=1, max_length=4000)
     model: str | None = Field(default=None, min_length=1, max_length=120)
+    thread_id: str = Field(default="default", min_length=1, max_length=128)
 
     @field_validator("query")
     @classmethod

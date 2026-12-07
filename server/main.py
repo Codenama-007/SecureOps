@@ -106,7 +106,9 @@ def login(payload: LoginRequest) -> DemoResponse:
 def chat(payload: UserQuery) -> DemoResponse:
     """Send a validated chat query to the local Ollama model and return its reply."""
     try:
-        reply = generate_chat_response(payload.query, model=payload.model)
+        reply = generate_chat_response(
+            payload.query, model=payload.model, thread_id=payload.thread_id
+        )
     except (ConnectionError, httpx.ConnectError, OSError) as exc:
         logger.warning("Ollama connection failed: %s", exc)
         raise HTTPException(
