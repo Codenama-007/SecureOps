@@ -6,3 +6,8 @@ langchain_ollama
 langgraph
 selenium
 playwright 
+pymongo
+bcrypt
+pyjwt
+bcrypt
+pyjwt

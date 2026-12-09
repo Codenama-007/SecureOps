@@ -139,10 +139,27 @@ def check_idor(context_b: Any, account_a_resources: list[str]) -> list[Finding]:
     return findings
 
 
+def attach_scope_route(context: Any, allowed_hosts: set[str]) -> None:
+    """Abort any browser request whose hostname is outside allowed_hosts."""
+    if not allowed_hosts:
+        return
+    from urllib.parse import urlparse
+
+    def _handle_route(route: Any) -> None:
+        host = (urlparse(route.request.url).hostname or "").lower()
+        if host and host not in allowed_hosts:
+            route.abort()
+        else:
+            route.continue_()
+
+    context.route("**/*", _handle_route)
+
+
 def check_session_invalidation(
     browser: Any,
     protected_url: str,
     captured_cookies: list[dict[str, Any]],
+    allowed_hosts: set[str] | None = None,
 ) -> list[Finding]:
     """Replay captured session cookies in a fresh browser context after logout."""
     if not captured_cookies:
@@ -150,6 +167,8 @@ def check_session_invalidation(
 
     findings: list[Finding] = []
     fresh_context = browser.new_context()
+    if allowed_hosts:
+        attach_scope_route(fresh_context, allowed_hosts)
     try:
         fresh_context.add_cookies(captured_cookies)
         page = fresh_context.new_page()

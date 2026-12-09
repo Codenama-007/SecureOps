@@ -43,6 +43,7 @@ server/*.egg-info/
 server/.eggs/
 server/pip-wheel-metadata/
 server/.env
+server/.env.*
 
 
 # Python cache and build output

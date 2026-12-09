@@ -6,6 +6,7 @@ import os
 from typing import Any, Callable
 
 from tools.browser.checks import (
+    attach_scope_route,
     check_admin_routes,
     check_idor,
     check_session_invalidation,
@@ -79,7 +80,9 @@ class BrowserAgent:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
+            allowed_hosts = self._load_allowed_hosts(url)
             default_ctx = browser.new_context()
+            attach_scope_route(default_ctx, allowed_hosts)
             try:
                 for action in actions:
                     if self.memory.is_completed(action.action_id):
@@ -95,9 +98,12 @@ class BrowserAgent:
                         acct = acct_map.get(label)
                         if acct:
                             ctx = browser.new_context()
+                            attach_scope_route(ctx, allowed_hosts)
                             if self._perform_login(ctx, action.target, acct):
                                 contexts[label] = ctx
                                 self.memory.captured_sessions[label] = ctx.cookies()
+                                if label == "account_a":
+                                    self.memory.account_a_resources = self._collect_account_resources(ctx, url)
                             else:
                                 ctx.close()
                     elif action.action_type == "admin_route_check":
@@ -113,8 +119,10 @@ class BrowserAgent:
                     elif action.action_type == "session_check":
                         label = action.params.get("account_label", "account_a")
                         cookies = self.memory.captured_sessions.get(label, [])
+                        if label in contexts:
+                            self._perform_logout(contexts[label], action.target)
                         collected_findings.extend(
-                            check_session_invalidation(browser, action.target, cookies)
+                            check_session_invalidation(browser, action.target, cookies, allowed_hosts=allowed_hosts)
                         )
 
                     self.memory.mark_completed(action.action_id)
@@ -148,6 +156,70 @@ class BrowserAgent:
         finally:
             page.close()
 
+    @staticmethod
+    def _load_allowed_hosts(target_url: str) -> set[str]:
+        """Load authorized hostnames from scope.yaml if present, plus target_url's host."""
+        from pathlib import Path
+        from urllib.parse import urlparse
+
+        hosts: set[str] = set()
+        parsed_target = urlparse(target_url)
+        if parsed_target.hostname:
+            hosts.add(parsed_target.hostname.lower())
+
+        scope_file = Path("scope.yaml")
+        if scope_file.is_file():
+            try:
+                import yaml
+
+                data = yaml.safe_load(scope_file.read_text(encoding="utf-8")) or {}
+                for entry in data.get("allowed_hosts", []) or []:
+                    if isinstance(entry, str) and entry.strip():
+                        hosts.add(entry.strip().lower())
+            except Exception:
+                pass
+        return hosts
+
+    @staticmethod
+    def _collect_account_resources(context: Any, base_url: str) -> list[str]:
+        """Collect account-specific resource URLs from the authenticated context."""
+        from urllib.parse import urljoin, urlparse
+
+        resources: list[str] = []
+        base_host = (urlparse(base_url).hostname or "").lower()
+        page = context.new_page()
+        try:
+            page.goto(base_url, wait_until="domcontentloaded", timeout=10000)
+            hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.getAttribute('href'))")
+            for href in hrefs or []:
+                if not href:
+                    continue
+                full_url = urljoin(base_url, str(href))
+                if (urlparse(full_url).hostname or "").lower() != base_host:
+                    continue
+                if any(tok in full_url.lower() for tok in ("/api/", "/orders", "/users", "/profile", "/account")):
+                    if full_url not in resources:
+                        resources.append(full_url)
+        except Exception:
+            pass
+        finally:
+            page.close()
+        return resources
+
+    @staticmethod
+    def _perform_logout(context: Any, base_url: str) -> None:
+        """Log out in the given browser context before session replay checks."""
+        from urllib.parse import urljoin
+
+        page = context.new_page()
+        try:
+            logout_url = urljoin(base_url.rstrip("/") + "/", "logout")
+            page.goto(logout_url, wait_until="domcontentloaded", timeout=10000)
+        except Exception:
+            pass
+        finally:
+            page.close()
+
         return scan_runtime_secrets(url, dom_text, network_bodies)
 
     @staticmethod
@@ -170,6 +242,70 @@ class BrowserAgent:
             return True
         except Exception:
             return False
+        finally:
+            page.close()
+
+    @staticmethod
+    def _load_allowed_hosts(target_url: str) -> set[str]:
+        """Load authorized hostnames from scope.yaml if present, plus target_url's host."""
+        from pathlib import Path
+        from urllib.parse import urlparse
+
+        hosts: set[str] = set()
+        parsed_target = urlparse(target_url)
+        if parsed_target.hostname:
+            hosts.add(parsed_target.hostname.lower())
+
+        scope_file = Path("scope.yaml")
+        if scope_file.is_file():
+            try:
+                import yaml
+
+                data = yaml.safe_load(scope_file.read_text(encoding="utf-8")) or {}
+                for entry in data.get("allowed_hosts", []) or []:
+                    if isinstance(entry, str) and entry.strip():
+                        hosts.add(entry.strip().lower())
+            except Exception:
+                pass
+        return hosts
+
+    @staticmethod
+    def _collect_account_resources(context: Any, base_url: str) -> list[str]:
+        """Collect account-specific resource URLs from the authenticated context."""
+        from urllib.parse import urljoin, urlparse
+
+        resources: list[str] = []
+        base_host = (urlparse(base_url).hostname or "").lower()
+        page = context.new_page()
+        try:
+            page.goto(base_url, wait_until="domcontentloaded", timeout=10000)
+            hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.getAttribute('href'))")
+            for href in hrefs or []:
+                if not href:
+                    continue
+                full_url = urljoin(base_url, str(href))
+                if (urlparse(full_url).hostname or "").lower() != base_host:
+                    continue
+                if any(tok in full_url.lower() for tok in ("/api/", "/orders", "/users", "/profile", "/account")):
+                    if full_url not in resources:
+                        resources.append(full_url)
+        except Exception:
+            pass
+        finally:
+            page.close()
+        return resources
+
+    @staticmethod
+    def _perform_logout(context: Any, base_url: str) -> None:
+        """Log out in the given browser context before session replay checks."""
+        from urllib.parse import urljoin
+
+        page = context.new_page()
+        try:
+            logout_url = urljoin(base_url.rstrip("/") + "/", "logout")
+            page.goto(logout_url, wait_until="domcontentloaded", timeout=10000)
+        except Exception:
+            pass
         finally:
             page.close()
 

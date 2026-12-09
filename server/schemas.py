@@ -5,6 +5,8 @@ authenticated. Passwords use ``SecretStr`` so they are masked in ``repr()``
 and cannot leak through accidental logging.
 """
 
+from datetime import datetime
+
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -107,3 +109,35 @@ class UserQuery(BaseModel):
         if not text:
             raise ValueError("Query must not be empty.")
         return text
+
+
+class UserOut(BaseModel):
+    """Public user representation."""
+
+    id: str
+    full_name: str
+    email: EmailStr
+
+
+class AuthResponse(BaseModel):
+    """Response returned on successful registration or login."""
+
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class ChatMessageOut(BaseModel):
+    """A single persisted chat message."""
+
+    role: str
+    content: str
+    created_at: datetime
+
+
+class ChatThreadSummary(BaseModel):
+    """Summary of a user's chat thread."""
+
+    thread_id: str
+    last_message: str
+    updated_at: datetime

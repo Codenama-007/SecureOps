@@ -146,6 +146,4 @@ class RuleBasedPlanner:
             for f in findings:
                 if f.location.startswith("http") and f.location not in urls:
                     urls.append(f.location)
-        if not urls:
-            urls.append(base_url)
         return urls

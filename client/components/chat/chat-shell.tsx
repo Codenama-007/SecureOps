@@ -1,16 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ActivityPanel } from "@/components/chat/activity-panel";
 import { ChatSidebar } from "@/components/chat/chat-sidebar";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { MessageComposer } from "@/components/chat/message-composer";
 import { ChevronDown, Menu } from "@/components/ui/icons";
 import type { ChatMessage } from "@/lib/types";
-import { postChat } from "@/lib/api";
+import { getChatHistory, postChat } from "@/lib/api";
+import {
+  clearAuthSession,
+  getAccessToken,
+  getAuthUser,
+  type AuthUser,
+} from "@/lib/auth";
 import { cn, formatTime } from "@/lib/utils";
 
 export function ChatShell() {
+  const router = useRouter();
+  const [authChecked, setAuthChecked] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
@@ -30,6 +40,42 @@ export function ChatShell() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useEffect(() => {
+    const token = getAccessToken();
+    const storedUser = getAuthUser();
+    if (!token || !storedUser) {
+      router.replace("/sign-in");
+      return;
+    }
+    setUser(storedUser);
+    setAuthChecked(true);
+
+    let cancelled = false;
+    getChatHistory("default").then((history) => {
+      if (cancelled || history.length === 0) return;
+      setMessages(
+        history.map((item) => ({
+          id: crypto.randomUUID(),
+          role: item.role === "user" ? "user" : "system",
+          content: item.content,
+          time: formatTime(),
+        })),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  function handleSignOut() {
+    clearAuthSession();
+    router.push("/sign-in");
+  }
+
+  if (!authChecked) {
+    return null;
+  }
 
   async function handleSend() {
     const content = draft.trim();
@@ -77,6 +123,8 @@ export function ChatShell() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onNewInvestigation={handleNewInvestigation}
+        user={user}
+        onSignOut={handleSignOut}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">

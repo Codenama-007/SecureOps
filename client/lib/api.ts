@@ -1,3 +1,5 @@
+import { authHeaders, type AuthUser } from "@/lib/auth";
+
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_URL ?? "").replace(
   /\/+$/,
   "",
@@ -15,6 +17,8 @@ export type AuthApiResult = {
   statusText: string;
   message: string;
   fieldErrors: ApiFieldErrors;
+  accessToken?: string;
+  user?: AuthUser;
 };
 
 const STATUS_TEXT: Record<number, string> = {
@@ -102,12 +106,24 @@ export async function postAuth(
         ? (data as { detail?: unknown }).detail
         : undefined;
 
+    const accessToken =
+      data && typeof data === "object"
+        ? (data as { access_token?: unknown }).access_token
+        : undefined;
+    const user =
+      data && typeof data === "object"
+        ? (data as { user?: unknown }).user
+        : undefined;
+
     return {
       ok: response.ok,
       status: response.status,
       statusText: getStatusText(response.status, response.statusText),
       message: extractMessage(data, response.status),
       fieldErrors: extractFieldErrors(detail),
+      accessToken: typeof accessToken === "string" ? accessToken : undefined,
+      user:
+        user && typeof user === "object" ? (user as AuthUser) : undefined,
     };
   } catch {
     return {
@@ -165,12 +181,20 @@ export async function fetchOllamaModels(): Promise<{
 export async function postChat(
   query: string,
   model?: string,
+  threadId = "default",
 ): Promise<{ ok: boolean; message: string }> {
   try {
     const response = await fetch(`${API_BASE_URL}/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(model ? { query, model } : { query }),
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(),
+      },
+      body: JSON.stringify(
+        model
+          ? { query, model, thread_id: threadId }
+          : { query, thread_id: threadId },
+      ),
       credentials: "omit",
     });
 
@@ -184,5 +208,27 @@ export async function postChat(
       ok: false,
       message: `Could not reach the backend at ${API_BASE_URL}. Make sure the FastAPI server is running.`,
     };
+  }
+}
+
+export async function getChatHistory(
+  threadId = "default",
+): Promise<Array<{ role: string; content: string; created_at: string }>> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/chats/${encodeURIComponent(threadId)}`,
+      {
+        method: "GET",
+        headers: {
+          ...authHeaders(),
+        },
+        credentials: "omit",
+      },
+    );
+    if (!response.ok) return [];
+    const data: unknown = await response.json().catch(() => []);
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
   }
 }

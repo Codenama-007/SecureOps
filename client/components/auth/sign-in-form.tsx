@@ -1,17 +1,20 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { AuthStatus } from "@/components/auth/auth-status";
 import { PasswordField } from "@/components/auth/password-field";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/field";
 import { postAuth, type AuthApiResult } from "@/lib/api";
+import { saveAuthSession } from "@/lib/auth";
 import type { FieldErrors, SignInValues } from "@/lib/types";
 import { validateSignIn } from "@/lib/validation";
 
 const initialValues: SignInValues = { email: "", password: "" };
 
 export function SignInForm() {
+  const router = useRouter();
   const [values, setValues] = useState<SignInValues>(initialValues);
   const [errors, setErrors] = useState<FieldErrors<SignInValues>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -42,6 +45,12 @@ export function SignInForm() {
     setIsSubmitting(false);
     setResult(response);
 
+    if (response.ok && response.accessToken && response.user) {
+      saveAuthSession(response.accessToken, response.user);
+      router.push("/chat");
+      return;
+    }
+
     const serverErrors: FieldErrors<SignInValues> = {};
     if (response.fieldErrors.email) {
       serverErrors.email = response.fieldErrors.email;
@@ -56,12 +65,6 @@ export function SignInForm() {
 
   return (
     <div className="space-y-5">
-      <p className="rounded-lg border border-accent/25 bg-accent/[0.06] px-3 py-2.5 text-xs leading-5 text-muted">
-        <span className="font-medium text-accent">Demo API.</span> Credentials
-        are sent to the local FastAPI demo for validation only; no account or
-        session is created.
-      </p>
-
       <form className="space-y-4" onSubmit={handleSubmit} noValidate>
         <TextField
           id="signin-email"

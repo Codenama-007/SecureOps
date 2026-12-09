@@ -1,12 +1,14 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { AuthStatus } from "@/components/auth/auth-status";
 import { PasswordField } from "@/components/auth/password-field";
 import { PasswordStrength } from "@/components/auth/password-strength";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/field";
 import { postAuth, type AuthApiResult } from "@/lib/api";
+import { saveAuthSession } from "@/lib/auth";
 import type { FieldErrors, SignUpValues } from "@/lib/types";
 import { validateSignUp } from "@/lib/validation";
 
@@ -18,6 +20,7 @@ const initialValues: SignUpValues = {
 };
 
 export function SignUpForm() {
+  const router = useRouter();
   const [values, setValues] = useState<SignUpValues>(initialValues);
   const [errors, setErrors] = useState<FieldErrors<SignUpValues>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -52,6 +55,12 @@ export function SignUpForm() {
     setIsSubmitting(false);
     setResult(response);
 
+    if (response.ok && response.accessToken && response.user) {
+      saveAuthSession(response.accessToken, response.user);
+      router.push("/chat");
+      return;
+    }
+
     const serverErrors: FieldErrors<SignUpValues> = {};
     if (response.fieldErrors.full_name) {
       serverErrors.fullName = response.fieldErrors.full_name;
@@ -72,12 +81,6 @@ export function SignUpForm() {
 
   return (
     <div className="space-y-5">
-      <p className="rounded-lg border border-accent/25 bg-accent/[0.06] px-3 py-2.5 text-xs leading-5 text-muted">
-        <span className="font-medium text-accent">Demo API.</span> Registration
-        details are sent to the local FastAPI demo for validation only; no
-        account is created and no data is stored.
-      </p>
-
       <form className="space-y-4" onSubmit={handleSubmit} noValidate>
         <TextField
           id="signup-name"

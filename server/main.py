@@ -1,36 +1,48 @@
-"""SecureOps demo API.
+"""SecureOps API."""
 
-The ``/login`` and ``/register`` endpoints validate their payloads with
-Pydantic, but they do not create accounts, authenticate anyone, store data,
-or issue sessions. Every response is explicitly labelled as a demo.
-"""
-
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import logging
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pymongo.errors import DuplicateKeyError
 
 logger = logging.getLogger(__name__)
 
+from auth import create_access_token, get_current_user, hash_password, verify_password
+from db import ensure_indexes, get_chats_collection, get_users_collection
 from llm import generate_chat_response
 from schemas import (
+    AuthResponse,
+    ChatMessageOut,
+    ChatThreadSummary,
     DemoResponse,
     HealthResponse,
     LoginRequest,
     RegisterRequest,
+    UserOut,
     UserQuery,
 )
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        ensure_indexes()
+    except Exception as exc:
+        logger.warning("Could not ensure MongoDB indexes on startup: %s", exc)
+    yield
+
+
 app = FastAPI(
-    title="SecureOps API (Demo)",
-    version="0.1.0",
-    description=(
-        "Demo-only FastAPI endpoints. No authentication, database, or "
-        "persistence is connected."
-    ),
+    title="SecureOps API",
+    version="0.2.0",
+    description="SecureOps FastAPI backend with MongoDB user auth and chat persistence.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -39,8 +51,8 @@ app.add_middleware(
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     ],
-    allow_methods=["POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
     allow_credentials=False,
 )
 
@@ -77,43 +89,84 @@ def health() -> HealthResponse:
 
 @app.post(
     "/register",
-    response_model=DemoResponse,
+    response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
     tags=["auth"],
 )
-def register(payload: RegisterRequest) -> DemoResponse:
-    """Validate a registration payload without creating an account.
+def register(payload: RegisterRequest) -> AuthResponse:
+    """Create a new user account in MongoDB and return a JWT access token."""
+    users = get_users_collection()
+    email = payload.email.lower()
 
-    The payload is intentionally not stored, hashed, returned, or logged.
-    """
-    return DemoResponse(
-        message="Demo only — no account was created and no data was stored."
+    if users.find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    doc = {
+        "full_name": payload.full_name,
+        "email": email,
+        "password_hash": hash_password(payload.password.get_secret_value()),
+        "created_at": datetime.now(timezone.utc),
+    }
+    try:
+        result = users.insert_one(doc)
+    except DuplicateKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        ) from exc
+
+    user_id = str(result.inserted_id)
+    token = create_access_token(user_id=user_id, email=email)
+    return AuthResponse(
+        access_token=token,
+        user=UserOut(id=user_id, full_name=payload.full_name, email=email),
     )
 
 
-@app.post("/login", response_model=DemoResponse, tags=["auth"])
-def login(payload: LoginRequest) -> DemoResponse:
-    """Validate credentials without authenticating or creating a session."""
-    return DemoResponse(
-        message=(
-            "Demo only — no authentication was performed and no session "
-            "was created."
+@app.post("/login", response_model=AuthResponse, tags=["auth"])
+def login(payload: LoginRequest) -> AuthResponse:
+    """Authenticate a user against MongoDB and return a JWT access token."""
+    users = get_users_collection()
+    email = payload.email.lower()
+    user = users.find_one({"email": email})
+
+    if not user or not verify_password(
+        payload.password.get_secret_value(), user.get("password_hash", "")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
         )
+
+    user_id = str(user["_id"])
+    token = create_access_token(user_id=user_id, email=email)
+    return AuthResponse(
+        access_token=token,
+        user=UserOut(
+            id=user_id,
+            full_name=user["full_name"],
+            email=user["email"],
+        ),
     )
 
 
 @app.post("/chat", response_model=DemoResponse, tags=["chat"])
-def chat(payload: UserQuery) -> DemoResponse:
-    """Send a validated chat query to the local Ollama model and return its reply."""
+def chat(
+    payload: UserQuery, current_user: dict = Depends(get_current_user)
+) -> DemoResponse:
+    """Send a validated chat query to Ollama, persist the turn, and return the reply."""
     try:
         reply = generate_chat_response(
             payload.query, model=payload.model, thread_id=payload.thread_id
         )
-    except (ConnectionError, httpx.ConnectError, OSError) as exc:
-        logger.warning("Ollama connection failed: %s", exc)
+    except (ConnectionError, httpx.HTTPError, OSError) as exc:
+        logger.warning("Ollama request failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Local LLM service is unavailable. Make sure Ollama is running.",
+            detail="Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry.",
         ) from exc
     except Exception as exc:
         logger.exception("Unexpected error in /chat")
@@ -121,4 +174,73 @@ def chat(payload: UserQuery) -> DemoResponse:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An internal error occurred while generating the response.",
         ) from exc
+
+    user_id = str(current_user["_id"])
+    now = datetime.now(timezone.utc)
+    get_chats_collection().insert_many(
+        [
+            {
+                "user_id": user_id,
+                "thread_id": payload.thread_id,
+                "role": "user",
+                "content": payload.query,
+                "created_at": now,
+            },
+            {
+                "user_id": user_id,
+                "thread_id": payload.thread_id,
+                "role": "assistant",
+                "content": reply,
+                "created_at": now,
+            },
+        ]
+    )
     return DemoResponse(message=reply)
+
+
+@app.get("/chats", response_model=list[ChatThreadSummary], tags=["chat"])
+def list_chats(current_user: dict = Depends(get_current_user)) -> list[ChatThreadSummary]:
+    """List chat threads for the authenticated user, ordered by most recent."""
+    user_id = str(current_user["_id"])
+    pipeline = [
+        {"$match": {"user_id": user_id}},
+        {"$sort": {"created_at": -1}},
+        {
+            "$group": {
+                "_id": "$thread_id",
+                "last_message": {"$first": "$content"},
+                "updated_at": {"$first": "$created_at"},
+            }
+        },
+        {"$sort": {"updated_at": -1}},
+    ]
+    rows = list(get_chats_collection().aggregate(pipeline))
+    return [
+        ChatThreadSummary(
+            thread_id=row["_id"],
+            last_message=row["last_message"],
+            updated_at=row["updated_at"],
+        )
+        for row in rows
+    ]
+
+
+@app.get("/chats/{thread_id}", response_model=list[ChatMessageOut], tags=["chat"])
+def get_chat_history(
+    thread_id: str, current_user: dict = Depends(get_current_user)
+) -> list[ChatMessageOut]:
+    """Return all messages in a thread for the authenticated user."""
+    user_id = str(current_user["_id"])
+    cursor = (
+        get_chats_collection()
+        .find({"user_id": user_id, "thread_id": thread_id})
+        .sort("created_at", 1)
+    )
+    return [
+        ChatMessageOut(
+            role=doc["role"],
+            content=doc["content"],
+            created_at=doc["created_at"],
+        )
+        for doc in cursor
+    ]

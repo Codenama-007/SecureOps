@@ -16,12 +16,17 @@ _CONFIG_SECRET_PATTERN = re.compile(
 )
 
 
+_EXCLUDED_DIRS = {"venv", ".venv", "node_modules", ".git", "__pycache__"}
+
+
 def check_config_files(source_path: Path) -> list[Finding]:
     """Scan .env and Docker files for hardcoded database URLs or passwords."""
     findings: list[Finding] = []
     target_names = {".env", ".env.local", ".env.production", "Dockerfile", "docker-compose.yml", "docker-compose.yaml"}
     idx = 0
     for path in source_path.rglob("*"):
+        if any(part in _EXCLUDED_DIRS for part in path.parts):
+            continue
         if not path.is_file() or path.name not in target_names:
             continue
         try:
