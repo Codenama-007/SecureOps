@@ -55,7 +55,14 @@ export function ChatThread({ messages, onPickPrompt }: ChatThreadProps) {
   );
 }
 
-function MessageBubble({ role, content, time }: ChatMessage) {
+function MessageBubble({
+  role,
+  content,
+  time,
+  statusText,
+  toolsUsed,
+  isStreaming,
+}: ChatMessage) {
   const isUser = role === "user";
 
   return (
@@ -77,9 +84,40 @@ function MessageBubble({ role, content, time }: ChatMessage) {
           </span>
           <span className="font-mono text-[10px] text-slate-600">{time}</span>
         </div>
-        <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-ink">
-          {content}
-        </p>
+
+        {!isUser && toolsUsed && toolsUsed.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-slate-500">
+              Tools:
+            </span>
+            {toolsUsed.map((tool) => (
+              <span
+                key={tool.name}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px]",
+                  tool.status === "running"
+                    ? "border-accent/40 bg-accent/10 text-accent"
+                    : "border-line bg-app/60 text-muted",
+                )}
+              >
+                <span>{tool.status === "running" ? "⟳" : "✓"}</span>
+                <span>{tool.name}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {!isUser && isStreaming && statusText && (
+          <p className="mt-1.5 animate-pulse font-mono text-xs text-accent">
+            {statusText}
+          </p>
+        )}
+
+        {(content || isUser) && (
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-ink">
+            {content}
+          </p>
+        )}
       </div>
     </div>
   );

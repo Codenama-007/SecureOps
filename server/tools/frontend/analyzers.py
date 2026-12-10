@@ -43,6 +43,10 @@ def check_security_headers(data: CrawlData) -> list[Finding]:
     findings: list[Finding] = []
     headers = {k.lower(): v for k, v in data.headers.items()}
     csp = headers.get("content-security-policy", "")
+    has_csp_meta = any(
+        (m.get("http_equiv") or "").lower() == "content-security-policy" and (m.get("content") or "").strip()
+        for m in data.meta_tags
+    )
 
     required = [
         ("content-security-policy", "Missing Content-Security-Policy (CSP) header", "medium", "A05:2021-Security Misconfiguration"),
@@ -52,6 +56,8 @@ def check_security_headers(data: CrawlData) -> list[Finding]:
         ("permissions-policy", "Missing Permissions-Policy header", "info", "A05:2021-Security Misconfiguration"),
     ]
     for idx, (hdr, desc, sev, cat) in enumerate(required, start=1):
+        if hdr == "content-security-policy" and has_csp_meta:
+            continue
         if hdr not in headers:
             findings.append(Finding(
                 id=f"FE-HDR-{idx:03d}",
@@ -230,21 +236,8 @@ def check_client_storage(data: CrawlData) -> list[Finding]:
 
 
 def check_source_maps(data: CrawlData) -> list[Finding]:
-    """8. Source maps exposed in production."""
-    findings: list[Finding] = []
-    for idx, sm_url in enumerate(data.source_maps, start=1):
-        findings.append(Finding(
-            id=f"FE-MAP-{idx:03d}",
-            category="A05:2021-Security Misconfiguration",
-            severity="low",
-            confidence="potential",
-            location=sm_url,
-            evidence=f"Potential source map reference for bundle: {sm_url}",
-            description="Exposed source maps can reveal original unminified frontend source code.",
-            remediation="Disable source map generation or restrict .map access in production.",
-            references=["https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"],
-        ))
-    return findings
+    """8. Source maps exposed in production (handled via verified sourceMappingURL in bundles.py)."""
+    return []
 
 
 def check_js_secrets(data: CrawlData) -> list[Finding]:

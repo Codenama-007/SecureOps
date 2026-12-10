@@ -41,3 +41,5 @@ class CrawlData(BaseModel):
     session_storage: dict[str, str] = Field(default_factory=dict)
     resource_urls: list[str] = Field(default_factory=list)
     source_maps: list[str] = Field(default_factory=list)
+    script_responses: list[dict] = Field(default_factory=list)
+    meta_tags: list[dict] = Field(default_factory=list)

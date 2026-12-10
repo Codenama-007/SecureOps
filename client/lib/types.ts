@@ -9,11 +9,19 @@ export type TerminalEvent = {
 
 export type TerminalStatus = "idle" | "active" | "success" | "warn" | "demo";
 
+export type ToolActivity = {
+  name: string;
+  status: "running" | "done";
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "system";
   content: string;
   time: string;
+  statusText?: string;
+  toolsUsed?: ToolActivity[];
+  isStreaming?: boolean;
 };
 
 export type SignInValues = {

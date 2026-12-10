@@ -11,3 +11,5 @@ bcrypt
 pyjwt
 bcrypt
 pyjwt
+jsbeautifier
+detect-secrets

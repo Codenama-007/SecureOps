@@ -8,7 +8,7 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { MessageComposer } from "@/components/chat/message-composer";
 import { ChevronDown, Menu } from "@/components/ui/icons";
 import type { ChatMessage } from "@/lib/types";
-import { getChatHistory, postChat } from "@/lib/api";
+import { getChatHistory, streamChat } from "@/lib/api";
 import {
   clearAuthSession,
   getAccessToken,
@@ -81,6 +81,7 @@ export function ChatShell() {
     const content = draft.trim();
     if (!content) return;
 
+    const assistantId = crypto.randomUUID();
     setMessages((current) => [
       ...current,
       {
@@ -89,22 +90,84 @@ export function ChatShell() {
         content,
         time: formatTime(),
       },
+      {
+        id: assistantId,
+        role: "system",
+        content: "",
+        time: formatTime(),
+        statusText: "Thinking...",
+        toolsUsed: [],
+        isStreaming: true,
+      },
     ]);
     setDraft("");
     inputRef.current?.focus();
     setIsSending(true);
 
+    const updateAssistant = (
+      updater: (msg: ChatMessage) => ChatMessage,
+    ) => {
+      setMessages((current) =>
+        current.map((msg) => (msg.id === assistantId ? updater(msg) : msg)),
+      );
+    };
+
     try {
-      const result = await postChat(content, selectedModel || undefined);
-      setMessages((current) => [
-        ...current,
+      await streamChat(
+        content,
         {
-          id: crypto.randomUUID(),
-          role: "system",
-          content: result.message,
-          time: formatTime(),
+          onStatus: (status) => {
+            updateAssistant((msg) => ({ ...msg, statusText: status }));
+          },
+          onToolStart: (tool, status) => {
+            updateAssistant((msg) => {
+              const existing = msg.toolsUsed ?? [];
+              const nextTools = existing.some((t) => t.name === tool)
+                ? existing.map((t) =>
+                    t.name === tool ? { ...t, status: "running" as const } : t,
+                  )
+                : [...existing, { name: tool, status: "running" as const }];
+              return {
+                ...msg,
+                statusText: status,
+                toolsUsed: nextTools,
+              };
+            });
+          },
+          onToolEnd: (tool) => {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: "Generating response...",
+              toolsUsed: (msg.toolsUsed ?? []).map((t) =>
+                t.name === tool ? { ...t, status: "done" as const } : t,
+              ),
+            }));
+          },
+          onToken: (token) => {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: undefined,
+              content: msg.content + token,
+            }));
+          },
+          onDone: () => {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: undefined,
+              isStreaming: false,
+            }));
+          },
+          onError: (errMsg) => {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: undefined,
+              isStreaming: false,
+              content: msg.content || errMsg,
+            }));
+          },
         },
-      ]);
+        selectedModel || undefined,
+      );
     } finally {
       setIsSending(false);
     }

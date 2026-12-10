@@ -11,19 +11,21 @@ import jwt
 from bson import ObjectId
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-
+from dotenv import load_dotenv
 from db import get_users_collection
 
-JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
-_DEV_FALLBACK_SECRET = "dev-insecure-secret-change-me"
+load_dotenv()
+
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM")
+JWT_EXPIRE_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES"))
+JWT_SECRET = os.getenv("JWT_SECRET")
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _get_jwt_secret() -> str:
     """Return the JWT signing secret from the environment."""
-    return os.getenv("JWT_SECRET") or _DEV_FALLBACK_SECRET
+    return os.getenv("JWT_SECRET") 
 
 
 def hash_password(password: str) -> str:

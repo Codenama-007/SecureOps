@@ -2,20 +2,21 @@
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
 import logging
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pymongo.errors import DuplicateKeyError
 
 logger = logging.getLogger(__name__)
 
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from db import ensure_indexes, get_chats_collection, get_users_collection
-from llm import generate_chat_response
+from llm import generate_chat_response, stream_chat_response
 from schemas import (
     AuthResponse,
     ChatMessageOut,
@@ -196,6 +197,64 @@ def chat(
         ]
     )
     return DemoResponse(message=reply)
+
+
+@app.post("/chat/stream", tags=["chat"])
+def chat_stream(
+    payload: UserQuery, current_user: dict = Depends(get_current_user)
+) -> StreamingResponse:
+    """Stream agent status, tool usage, and response tokens over SSE."""
+    user_id = str(current_user["_id"])
+
+    def event_generator():
+        chunks: list[str] = []
+        try:
+            for event in stream_chat_response(
+                payload.query, model=payload.model, thread_id=payload.thread_id
+            ):
+                if event.get("type") == "token":
+                    chunks.append(str(event.get("content", "")))
+                yield f"data: {json.dumps(event)}\n\n"
+        except (ConnectionError, httpx.HTTPError, OSError) as exc:
+            logger.warning("Ollama stream failed: %s", exc)
+            yield f"data: {json.dumps({'type': 'error', 'detail': 'Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry.'})}\n\n"
+            return
+        except Exception:
+            logger.exception("Unexpected error in /chat/stream")
+            yield f"data: {json.dumps({'type': 'error', 'detail': 'An internal error occurred while generating the response.'})}\n\n"
+            return
+
+        reply = "".join(chunks)
+        now = datetime.now(timezone.utc)
+        get_chats_collection().insert_many(
+            [
+                {
+                    "user_id": user_id,
+                    "thread_id": payload.thread_id,
+                    "role": "user",
+                    "content": payload.query,
+                    "created_at": now,
+                },
+                {
+                    "user_id": user_id,
+                    "thread_id": payload.thread_id,
+                    "role": "assistant",
+                    "content": reply,
+                    "created_at": now,
+                },
+            ]
+        )
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/chats", response_model=list[ChatThreadSummary], tags=["chat"])

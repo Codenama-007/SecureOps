@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from typing import Any
+
+from langchain_core.messages import AIMessageChunk
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import MessagesState, StateGraph
@@ -41,3 +45,41 @@ def generate_chat_response(query: str, model: str | None = None, thread_id: str 
         config={"configurable": {"thread_id": thread_id}},
     )
     return str(result["messages"][-1].content)
+
+
+def stream_chat_response(
+    query: str, model: str | None = None, thread_id: str = "default"
+) -> Iterator[dict[str, Any]]:
+    """Stream agent status, tool events, and response tokens from LangGraph."""
+    graph = _graph if not model or model == MODEL_NAME else build_agent_graph(ChatOllama(model=model))
+    yield {"type": "status", "status": "Thinking..."}
+
+    for mode, data in graph.stream(
+        {"messages": [("user", query)]},
+        config={"configurable": {"thread_id": thread_id}},
+        stream_mode=["messages", "updates"],
+    ):
+        if mode == "messages":
+            chunk, metadata = data
+            if metadata.get("langgraph_node") == "agent" and isinstance(chunk, AIMessageChunk):
+                if isinstance(chunk.content, str) and chunk.content:
+                    yield {"type": "token", "content": chunk.content}
+        elif mode == "updates" and isinstance(data, dict):
+            if "agent" in data:
+                for msg in data["agent"].get("messages", []):
+                    for tc in getattr(msg, "tool_calls", None) or []:
+                        tool_name = tc.get("name", "tool")
+                        status_text = (
+                            "Scanning..."
+                            if "scan" in tool_name.lower()
+                            else f"Running {tool_name}..."
+                        )
+                        yield {
+                            "type": "tool_start",
+                            "tool": tool_name,
+                            "status": status_text,
+                        }
+            if "tools" in data:
+                for msg in data["tools"].get("messages", []):
+                    tool_name = getattr(msg, "name", None) or "tool"
+                    yield {"type": "tool_end", "tool": tool_name}

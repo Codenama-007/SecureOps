@@ -211,6 +211,103 @@ export async function postChat(
   }
 }
 
+export type ChatStreamCallbacks = {
+  onStatus?: (status: string) => void;
+  onToolStart?: (tool: string, status: string) => void;
+  onToolEnd?: (tool: string) => void;
+  onToken?: (token: string) => void;
+  onDone?: () => void;
+  onError?: (message: string) => void;
+};
+
+export async function streamChat(
+  query: string,
+  callbacks: ChatStreamCallbacks,
+  model?: string,
+  threadId = "default",
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(),
+      },
+      body: JSON.stringify(
+        model
+          ? { query, model, thread_id: threadId }
+          : { query, thread_id: threadId },
+      ),
+      credentials: "omit",
+    });
+  } catch {
+    callbacks.onError?.(
+      `Could not reach the backend at ${API_BASE_URL}. Make sure the FastAPI server is running.`,
+    );
+    return;
+  }
+
+  if (!response.ok || !response.body) {
+    const data: unknown = await response.json().catch(() => null);
+    callbacks.onError?.(extractMessage(data, response.status));
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      const line = frame
+        .split("\n")
+        .find((l) => l.startsWith("data: "));
+      if (!line) continue;
+
+      const raw = line.slice(6).trim();
+      if (!raw) continue;
+
+      try {
+        const event = JSON.parse(raw) as {
+          type?: string;
+          status?: string;
+          tool?: string;
+          content?: string;
+          detail?: string;
+        };
+
+        if (event.type === "status" && event.status) {
+          callbacks.onStatus?.(event.status);
+        } else if (event.type === "tool_start" && event.tool) {
+          callbacks.onToolStart?.(event.tool, event.status ?? `Running ${event.tool}...`);
+        } else if (event.type === "tool_end" && event.tool) {
+          callbacks.onToolEnd?.(event.tool);
+        } else if (event.type === "token" && event.content) {
+          callbacks.onToken?.(event.content);
+        } else if (event.type === "error") {
+          callbacks.onError?.(event.detail ?? "Streaming error occurred.");
+          return;
+        } else if (event.type === "done") {
+          callbacks.onDone?.();
+          return;
+        }
+      } catch {
+        // Ignore malformed SSE frames
+      }
+    }
+  }
+
+  callbacks.onDone?.();
+}
+
 export async function getChatHistory(
   threadId = "default",
 ): Promise<Array<{ role: string; content: string; created_at: string }>> {
