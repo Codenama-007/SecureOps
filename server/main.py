@@ -16,7 +16,9 @@ logger = logging.getLogger(__name__)
 
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from db import ensure_indexes, get_chats_collection, get_users_collection
-from llm import generate_chat_response, stream_chat_response
+from langgraph.errors import GraphRecursionError
+
+from llm import AGENT_RECURSION_DETAIL, generate_chat_response, stream_chat_response
 from schemas import (
     AuthResponse,
     ChatMessageOut,
@@ -163,6 +165,11 @@ def chat(
         reply = generate_chat_response(
             payload.query, model=payload.model, thread_id=payload.thread_id
         )
+    except GraphRecursionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=AGENT_RECURSION_DETAIL,
+        ) from exc
     except (ConnectionError, httpx.HTTPError, OSError) as exc:
         logger.warning("Ollama request failed: %s", exc)
         raise HTTPException(
@@ -212,9 +219,15 @@ def chat_stream(
             for event in stream_chat_response(
                 payload.query, model=payload.model, thread_id=payload.thread_id
             ):
+                if event.get("type") == "error":
+                    yield f"data: {json.dumps(event)}\n\n"
+                    return
                 if event.get("type") == "token":
                     chunks.append(str(event.get("content", "")))
                 yield f"data: {json.dumps(event)}\n\n"
+        except GraphRecursionError:
+            yield f"data: {json.dumps({'type': 'error', 'detail': AGENT_RECURSION_DETAIL})}\n\n"
+            return
         except (ConnectionError, httpx.HTTPError, OSError) as exc:
             logger.warning("Ollama stream failed: %s", exc)
             yield f"data: {json.dumps({'type': 'error', 'detail': 'Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry.'})}\n\n"

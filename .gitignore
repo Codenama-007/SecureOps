@@ -116,3 +116,8 @@ client/.eslintcache/
 .env.backup
 .env.bak
 .env.local
+
+final-stage/*
+output.md
+problem.md
+prompt.md

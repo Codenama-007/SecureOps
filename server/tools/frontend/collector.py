@@ -39,15 +39,18 @@ def collect_cdp_scripts(
     max_wait: float = 15.0,
     max_bundle_bytes: int = 5 * 1024 * 1024,
     max_bundles: int = 50,
+    max_iterations: int = 300,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Drain CDP performance logs, enforce Fetch scope, and collect JS/MJS bodies."""
+    """Drain CDP Network performance logs and collect in-scope JS/MJS bodies."""
     script_responses: list[dict[str, Any]] = []
     script_bodies: dict[str, str] = {}
     seen_urls: set[str] = set()
     start = time.monotonic()
     last_activity = start
+    iterations = 0
 
-    while True:
+    while iterations < max_iterations:
+        iterations += 1
         entries = []
         try:
             entries = driver.get_log("performance") or []
@@ -63,56 +66,49 @@ def collect_cdp_scripts(
             except Exception:
                 continue
 
-            if method == "Fetch.requestPaused":
-                req_id = params.get("requestId")
-                req_url = (params.get("request") or {}).get("url", "")
-                host = (urlparse(req_url).hostname or "").lower()
-                if req_id:
-                    if not host or host in allowed_hosts:
-                        driver.execute_cdp_cmd("Fetch.continueRequest", {"requestId": req_id})
-                    else:
-                        driver.execute_cdp_cmd(
-                            "Fetch.failRequest",
-                            {"requestId": req_id, "errorReason": "BlockedByClient"},
-                        )
-            elif method == "Network.responseReceived":
-                resp = params.get("response") or {}
-                resp_url = resp.get("url", "")
-                mime_type = resp.get("mimeType", "")
-                status = resp.get("status", 0)
-                req_id = params.get("requestId")
-                if not req_id or not resp_url or resp_url in seen_urls:
-                    continue
-                if not _is_script_response(resp_url, mime_type):
-                    continue
-                if len(script_responses) >= max_bundles:
-                    continue
-                try:
-                    body_res = driver.execute_cdp_cmd("Network.getResponseBody", {"requestId": req_id})
-                    raw_body = body_res.get("body", "")
-                    if body_res.get("base64Encoded"):
-                        body_bytes = base64.b64decode(raw_body)
-                        body_text = body_bytes.decode("utf-8", errors="replace")
-                    else:
-                        body_text = raw_body
-                        body_bytes = raw_body.encode("utf-8", errors="replace")
-                except Exception:
-                    continue
+            if method != "Network.responseReceived":
+                continue
 
-                if len(body_bytes) > max_bundle_bytes:
-                    continue
+            resp = params.get("response") or {}
+            resp_url = resp.get("url", "")
+            mime_type = resp.get("mimeType", "")
+            status = resp.get("status", 0)
+            req_id = params.get("requestId")
+            if not req_id or not resp_url or resp_url in seen_urls:
+                continue
+            host = (urlparse(resp_url).hostname or "").lower()
+            if host and host not in allowed_hosts:
+                continue
+            if not _is_script_response(resp_url, mime_type):
+                continue
+            if len(script_responses) >= max_bundles:
+                continue
+            try:
+                body_res = driver.execute_cdp_cmd("Network.getResponseBody", {"requestId": req_id})
+                raw_body = body_res.get("body", "")
+                if body_res.get("base64Encoded"):
+                    body_bytes = base64.b64decode(raw_body)
+                    body_text = body_bytes.decode("utf-8", errors="replace")
+                else:
+                    body_text = raw_body
+                    body_bytes = raw_body.encode("utf-8", errors="replace")
+            except Exception:
+                continue
 
-                seen_urls.add(resp_url)
-                script_responses.append(
-                    {
-                        "url": resp_url,
-                        "status": status,
-                        "size": len(body_bytes),
-                        "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-                    }
-                )
-                script_bodies[resp_url] = body_text
-                last_activity = time.monotonic()
+            if len(body_bytes) > max_bundle_bytes:
+                continue
+
+            seen_urls.add(resp_url)
+            script_responses.append(
+                {
+                    "url": resp_url,
+                    "status": status,
+                    "size": len(body_bytes),
+                    "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
+                }
+            )
+            script_bodies[resp_url] = body_text
+            last_activity = time.monotonic()
 
         now = time.monotonic()
         if (now - last_activity) >= idle_timeout or (now - start) >= max_wait:
@@ -137,11 +133,11 @@ def collect_frontend_data(url: str, timeout: int = 15) -> CrawlData:
 
         driver = webdriver.Chrome(options=options)
         driver.set_page_load_timeout(timeout)
+        driver.command_executor.set_timeout(timeout)
         allowed_hosts = {urlparse(url).hostname.lower()} if urlparse(url).hostname else set()
         script_responses: list[dict[str, Any]] = []
         try:
             driver.execute_cdp_cmd("Network.enable", {})
-            driver.execute_cdp_cmd("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
             driver.get(url)
             script_responses, _ = collect_cdp_scripts(driver, allowed_hosts=allowed_hosts)
             final_url = driver.current_url
