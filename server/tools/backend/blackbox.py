@@ -53,27 +53,44 @@ def probe_input_validation(client: ScopedHttpClient, endpoints: list[str]) -> li
     return findings
 
 
-def probe_error_handling(client: ScopedHttpClient, endpoints: list[str]) -> list[Finding]:
-    """2. Error handling: trigger errors and check for stack traces or debug output."""
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{8,})['\"]?"
+)
+
+
+def _redact_response_snippet(text: str) -> str:
+    return _SECRET_VALUE_RE.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED]"), text)
+
+
+def probe_error_handling(
+    client: ScopedHttpClient,
+    endpoints: list[str],
+    max_bytes: int = 65_536,
+) -> list[Finding]:
+    """2. Error handling: harmless GET query probes for stack traces or debug output."""
     findings: list[Finding] = []
     for idx, url in enumerate(endpoints, start=1):
-        try:
-            resp = client.request("GET", _with_query_param(url, "debug", "1"))
-            if _STACK_TRACE_PATTERNS.search(resp.text):
-                findings.append(Finding(
-                    id=f"BE-ERR-{idx:03d}",
-                    module="backend",
-                    category="A05:2021-Security Misconfiguration",
-                    severity="medium",
-                    confidence="confirmed",
-                    location=url,
-                    evidence="Stack trace or debug output detected in HTTP response.",
-                    description="Verbose error handling exposes internal implementation details.",
-                    remediation="Disable debug mode in production and return generic error responses.",
-                    references=["https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"],
-                ))
-        except Exception:
-            continue
+        for param_key, param_val in (("debug", "1"), ("id", "invalid_value")):
+            try:
+                resp = client.request("GET", _with_query_param(url, param_key, param_val))
+                body = resp.text[:max_bytes]
+                if _STACK_TRACE_PATTERNS.search(body):
+                    redacted = _redact_response_snippet(body[:300])
+                    findings.append(Finding(
+                        id=f"BE-ERR-{idx:03d}",
+                        module="backend",
+                        category="A05:2021-Security Misconfiguration",
+                        severity="medium",
+                        confidence="likely",
+                        location=url,
+                        evidence=f"Stack trace or debug output detected in HTTP {resp.status_code} response: {redacted}",
+                        description="Verbose error handling exposes internal implementation details.",
+                        remediation="Disable debug mode in production and return generic error responses.",
+                        references=["https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"],
+                    ))
+                    break
+            except Exception:
+                continue
     return findings
 
 

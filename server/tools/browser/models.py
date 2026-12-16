@@ -6,6 +6,23 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+ActionStatus = Literal["pending", "running", "success", "failed", "skipped", "blocked"]
+ActionCategory = Literal["read_only", "login", "state_changing_form", "prohibited_sensitive"]
+
+
+class ApprovalAuditEntry(BaseModel):
+    """Audit trail record for browser action approval and execution (no secrets)."""
+
+    action_id: str
+    scan_id: str
+    requesting_user: str
+    target: str
+    requested_action: str
+    approval_status: Literal["approved", "denied", "not_required", "prohibited"]
+    approval_timestamp: str
+    execution_result: ActionStatus
+
+
 class TestAccount(BaseModel):
     """Test account credentials supplied by the user or environment."""
 
@@ -27,6 +44,8 @@ class AgentAction(BaseModel):
         "session_check",
     ]
     target: str
+    category: ActionCategory = "read_only"
+    status: ActionStatus = "pending"
     requires_approval: bool = False
     params: dict[str, Any] = Field(default_factory=dict)
 
@@ -38,6 +57,8 @@ class AgentMemory(BaseModel):
     completed_actions: set[str] = Field(default_factory=set)
     account_a_resources: list[str] = Field(default_factory=list)
     captured_sessions: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    authenticated_accounts: set[str] = Field(default_factory=set)
+    audit_trail: list[ApprovalAuditEntry] = Field(default_factory=list)
 
     def mark_completed(self, action_id: str) -> None:
         self.completed_actions.add(action_id)

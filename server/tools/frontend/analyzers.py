@@ -17,7 +17,6 @@ _XSS_SINK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("innerHTML assignment", re.compile(r"\.innerHTML\s*=")),
     ("eval() call", re.compile(r"\beval\s*\(")),
     ("document.write() call", re.compile(r"\bdocument\.write\s*\(")),
-    ("postMessage listener", re.compile(r"addEventListener\s*\(\s*['\"]message['\"]")),
 ]
 
 _STORAGE_SENSITIVE_KEYS = re.compile(r"(?i)(token|jwt|auth|session|secret|password|ssn|email|phone)")
@@ -285,15 +284,278 @@ def check_client_only_access_control(data: CrawlData) -> list[Finding]:
     return findings
 
 
+_POSTMESSAGE_LISTENER_RE = re.compile(
+    r"(?:addEventListener\s*\(\s*['\"]message['\"]\s*,|window\.onmessage\s*=)"
+)
+_ORIGIN_CHECK_RE = re.compile(
+    r"(?:\.origin\s*(?:===?|!==?)|\.includes\s*\(\s*\w+\.origin\s*\)|\.indexOf\s*\(\s*\w+\.origin\s*\)|ALLOWED_ORIGINS)"
+)
+_SOURCE_CHECK_RE = re.compile(r"\.source\s*(?:===?|!==?)")
+_DATA_VALIDATION_RE = re.compile(
+    r"(?:typeof\s+\w+\.data\b|instanceof\b|\w+\.data\s*&&\s*typeof\b|JSON\.parse\s*\(\s*\w+\.data)"
+)
+_DANGEROUS_SINK_RE = re.compile(
+    r"(?:\.innerHTML\s*=|\bdocument\.write\s*\(|\beval\s*\(|\bnew\s+Function\s*\(|\blocation\.(?:href|assign|replace)\s*=)"
+)
+_DOM_CLOBBERING_RE = re.compile(
+    r"(?:window\[['\"][a-zA-Z0-9_]+['\"]\]\s*\|\||document\.[a-zA-Z0-9_]+\s*(?:\|\||\.src\b|\.href\b))"
+)
+
+
+def check_postmessage_and_dom(data: CrawlData) -> list[Finding]:
+    """Inspect postMessage listeners for origin/source/data validation and DOM clobbering."""
+    findings: list[Finding] = []
+    for s_idx, script in enumerate(data.inline_scripts, start=1):
+        for match in _POSTMESSAGE_LISTENER_RE.finditer(script):
+            # Inspect a window around the listener callback
+            window_end = min(len(script), match.end() + 800)
+            snippet = script[match.start():window_end]
+
+            has_origin = bool(_ORIGIN_CHECK_RE.search(snippet))
+            has_source = bool(_SOURCE_CHECK_RE.search(snippet))
+            has_data_val = bool(_DATA_VALIDATION_RE.search(snippet))
+            has_sink = bool(_DANGEROUS_SINK_RE.search(snippet))
+
+            if has_origin and (has_data_val or not has_sink):
+                continue
+
+            missing: list[str] = []
+            if not has_origin:
+                missing.append("event.origin validation")
+            if not has_source:
+                missing.append("event.source check")
+            if not has_data_val:
+                missing.append("message data shape/type validation")
+
+            severity = "high" if (not has_origin and has_sink) else "medium"
+            findings.append(Finding(
+                id=f"FE-PM-{s_idx:03d}",
+                category="A03:2021-Injection",
+                severity=severity,
+                confidence="potential",
+                location=f"{data.final_url} (inline script #{s_idx})",
+                evidence=f"postMessage listener missing: {', '.join(missing)}.",
+                description=(
+                    "postMessage listener lacks sufficient trust-boundary validation"
+                    + (" and reaches a sensitive DOM/execution sink." if has_sink else ".")
+                ),
+                remediation=(
+                    "Validate event.origin against an explicit allowlist, verify event.source "
+                    "where applicable, and validate message data type/schema before use."
+                ),
+                references=["https://owasp.org/www-community/attacks/DOM_Based_XSS"],
+                context=_extract_context(script, match.start(), match.end()),
+            ))
+
+        dom_match = _DOM_CLOBBERING_RE.search(script)
+        if dom_match:
+            findings.append(Finding(
+                id=f"FE-DOM-{s_idx:03d}",
+                category="A03:2021-Injection",
+                severity="low",
+                confidence="potential",
+                location=f"{data.final_url} (inline script #{s_idx})",
+                evidence="Potential DOM clobbering pattern detected in global/document property lookup.",
+                description="Script relies on unguarded document/window property lookup that may be clobbered by named HTML elements.",
+                remediation="Use explicit DOM APIs (e.g. document.getElementById) and validate element types.",
+                references=["https://portswigger.net/web-security/dom-based/dom-clobbering"],
+                context=_extract_context(script, dom_match.start(), dom_match.end()),
+            ))
+    return findings
+
+
+def _parse_csp_policies(raw_csp: str) -> list[dict[str, list[str]]]:
+    """Parse one or more comma-separated CSP policies into directive -> sources maps."""
+    policies: list[dict[str, list[str]]] = []
+    for policy_str in raw_csp.split(","):
+        directives: dict[str, list[str]] = {}
+        for part in policy_str.split(";"):
+            tokens = part.strip().split()
+            if not tokens:
+                continue
+            name = tokens[0].lower()
+            if name not in directives:
+                directives[name] = [t.lower() for t in tokens[1:]]
+        if directives:
+            policies.append(directives)
+    return policies
+
+
+def check_csp_policy(data: CrawlData) -> list[Finding]:
+    """Parse Content-Security-Policy header and meta tags for weak or missing directives."""
+    findings: list[Finding] = []
+    headers = {k.lower(): v for k, v in data.headers.items()}
+    raw_header_csp = headers.get("content-security-policy", "").strip()
+    meta_csps = [
+        (m.get("content") or "").strip()
+        for m in data.meta_tags
+        if (m.get("http_equiv") or "").lower() == "content-security-policy" and (m.get("content") or "").strip()
+    ]
+
+    policy_sources: list[tuple[str, str]] = []
+    if raw_header_csp:
+        policy_sources.append(("header", raw_header_csp))
+    for meta_csp in meta_csps:
+        policy_sources.append(("meta", meta_csp))
+
+    if not policy_sources:
+        return findings
+
+    if not raw_header_csp and meta_csps:
+        findings.append(Finding(
+            id="FE-CSP-001",
+            category="A05:2021-Security Misconfiguration",
+            severity="low",
+            confidence="potential",
+            location=data.final_url,
+            evidence="CSP is defined only via <meta http-equiv='Content-Security-Policy'>, not an HTTP response header.",
+            description="Meta-only CSP cannot enforce frame-ancestors or report-uri directives.",
+            remediation="Deliver Content-Security-Policy via an HTTP response header.",
+            references=["https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP"],
+        ))
+
+    idx = 2
+    for source_kind, raw_policy in policy_sources:
+        for directives in _parse_csp_policies(raw_policy):
+            issues: list[str] = []
+            for d_name in ("default-src", "script-src", "object-src", "base-uri", "frame-ancestors"):
+                vals = directives.get(d_name)
+                if vals is None:
+                    continue
+                if "'unsafe-inline'" in vals:
+                    issues.append(f"{d_name} allows 'unsafe-inline'")
+                if "'unsafe-eval'" in vals:
+                    issues.append(f"{d_name} allows 'unsafe-eval'")
+                if any(v in ("*", "http:*", "https:*") for v in vals):
+                    issues.append(f"{d_name} uses broad wildcard source")
+
+            if "default-src" not in directives and "script-src" not in directives:
+                issues.append("missing both default-src and script-src")
+            if "object-src" not in directives and "default-src" not in directives:
+                issues.append("missing object-src (and no default-src fallback)")
+            if "base-uri" not in directives:
+                issues.append("missing base-uri")
+
+            if issues:
+                findings.append(Finding(
+                    id=f"FE-CSP-{idx:03d}",
+                    category="A05:2021-Security Misconfiguration",
+                    severity="medium" if any("unsafe-" in i or "wildcard" in i for i in issues) else "low",
+                    confidence="potential",
+                    location=data.final_url,
+                    evidence=f"CSP ({source_kind}): {'; '.join(issues)}.",
+                    description="Content-Security-Policy contains weak or missing directives that may reduce XSS/injection protections.",
+                    remediation="Restrict script-src/default-src without 'unsafe-inline'/'unsafe-eval' or wildcards, and set object-src 'none' and base-uri 'self'.",
+                    references=["https://owasp.org/www-project-secure-headers/"],
+                ))
+                idx += 1
+    return findings
+
+
+def check_cors_policy(data: CrawlData, client=None) -> list[Finding]:
+    """Analyze CORS response headers and optional harmless GET-based Origin probe."""
+    findings: list[Finding] = []
+    headers = {k.lower(): v.strip() for k, v in data.headers.items()}
+
+    # Optional harmless GET-based Origin probe through ScopedHttpClient
+    probe_origin = "https://cors-probe.invalid"
+    reflected = False
+    if client is not None:
+        try:
+            resp = client.request("GET", data.final_url, headers={"Origin": probe_origin})
+            resp_headers = {k.lower(): v.strip() for k, v in resp.headers.items()}
+            if resp_headers.get("access-control-allow-origin") == probe_origin:
+                reflected = True
+                headers = resp_headers
+        except Exception:
+            pass
+
+    acao = headers.get("access-control-allow-origin", "")
+    if not acao:
+        return findings
+
+    acac = headers.get("access-control-allow-credentials", "").lower() == "true"
+    vary = headers.get("vary", "").lower()
+    has_vary_origin = "origin" in [v.strip() for v in vary.split(",")]
+
+    if acao == "*":
+        if acac:
+            findings.append(Finding(
+                id="FE-CORS-001",
+                category="A05:2021-Security Misconfiguration",
+                severity="medium",
+                confidence="potential",
+                location=data.final_url,
+                evidence="Access-Control-Allow-Origin: * combined with Access-Control-Allow-Credentials: true.",
+                description="Invalid CORS policy combination: browsers reject wildcard origins with credentials.",
+                remediation="Specify an explicit trusted origin when Access-Control-Allow-Credentials is true.",
+                references=["https://owasp.org/www-community/attacks/CORS_OriginHeaderScrutiny"],
+            ))
+        else:
+            findings.append(Finding(
+                id="FE-CORS-002",
+                category="A05:2021-Security Misconfiguration",
+                severity="info",
+                confidence="potential",
+                location=data.final_url,
+                evidence="Access-Control-Allow-Origin: * (without credentials).",
+                description="Wildcard CORS policy allows any origin to read unauthenticated responses.",
+                remediation="Restrict Access-Control-Allow-Origin to trusted origins if responses contain sensitive data.",
+                references=["https://owasp.org/www-community/attacks/CORS_OriginHeaderScrutiny"],
+            ))
+        return findings
+
+    if reflected:
+        sev = "high" if acac else "low"
+        detail = (
+            f"Reflected arbitrary Origin '{probe_origin}' with Access-Control-Allow-Credentials: true"
+            if acac
+            else f"Reflected arbitrary Origin '{probe_origin}' without credentials"
+        )
+        if not has_vary_origin:
+            detail += " and missing 'Vary: Origin'"
+        findings.append(Finding(
+            id="FE-CORS-003",
+            category="A05:2021-Security Misconfiguration",
+            severity=sev,
+            confidence="likely" if acac else "potential",
+            location=data.final_url,
+            evidence=detail + ".",
+            description="Server dynamically reflects the request Origin header in Access-Control-Allow-Origin.",
+            remediation="Validate Origin against an explicit allowlist and include 'Vary: Origin'.",
+            references=["https://owasp.org/www-community/attacks/CORS_OriginHeaderScrutiny"],
+        ))
+        return findings
+
+    # Check for malformed ACAO (e.g. multiple origins or spaces)
+    if " " in acao or "," in acao:
+        findings.append(Finding(
+            id="FE-CORS-004",
+            category="A05:2021-Security Misconfiguration",
+            severity="low",
+            confidence="potential",
+            location=data.final_url,
+            evidence=f"Malformed Access-Control-Allow-Origin header: '{acao[:80]}'.",
+            description="Access-Control-Allow-Origin must contain a single origin or '*'.",
+            remediation="Return a single validated origin in Access-Control-Allow-Origin.",
+            references=["https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin"],
+        ))
+
+    return findings
+
+
 def run_all_analyzers(data: CrawlData) -> list[Finding]:
-    """Run all 10 frontend analyzers and return combined findings."""
+    """Run all frontend analyzers and return combined findings."""
     analyzers = [
         check_security_headers,
+        check_csp_policy,
+        check_cors_policy,
         check_cookies,
         check_csrf_signals,
         check_third_party_sri,
         check_mixed_content_and_libs,
         check_xss_sinks,
+        check_postmessage_and_dom,
         check_client_storage,
         check_source_maps,
         check_js_secrets,

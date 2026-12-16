@@ -117,7 +117,8 @@ client/.eslintcache/
 .env.bak
 .env.local
 
-final-stage/*
 output.md
 problem.md
 prompt.md
+
+final_stage/*

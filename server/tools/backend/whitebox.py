@@ -51,21 +51,40 @@ def check_config_files(source_path: Path) -> list[Finding]:
     return findings
 
 
-def _run_json_tool(cmd: list[str]) -> dict | list | None:
+_MAX_TOOL_OUTPUT_BYTES = 2_000_000
+_SECRET_LEAK_RE = re.compile(
+    r"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\s*=\s*['\"]?([A-Za-z0-9_\-]{8,})['\"]?"
+)
+
+
+def _redact_secret_text(text: str) -> str:
+    return _SECRET_LEAK_RE.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED]"), text)
+
+
+def _run_json_tool(cmd: list[str], timeout: int = 120) -> tuple[dict | list | None, str | None]:
+    """Run a CLI tool safely with arg list, timeout, and bounded output.
+
+    Returns (parsed_json, skip_or_error_reason).
+    """
     if not shutil.which(cmd[0]):
-        return None
+        return None, f"{cmd[0]} not installed; skipped"
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if not proc.stdout.strip():
-            return None
-        return json.loads(proc.stdout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, shell=False)
+        out = proc.stdout[:_MAX_TOOL_OUTPUT_BYTES].strip()
+        if not out:
+            return None, None
+        return json.loads(out), None
+    except subprocess.TimeoutExpired:
+        return None, f"{cmd[0]} timed out after {timeout}s"
+    except (json.JSONDecodeError, ValueError):
+        return None, f"{cmd[0]} produced malformed JSON output"
     except Exception:
-        return None
+        return None, f"{cmd[0]} execution failed"
 
 
 def run_bandit(source_path: Path) -> list[Finding]:
     """Run Bandit on Python source and normalize findings."""
-    data = _run_json_tool(["bandit", "-r", str(source_path), "-f", "json", "-q"])
+    data, _ = _run_json_tool(["bandit", "-r", str(source_path), "-f", "json", "-q"])
     if not isinstance(data, dict):
         return []
     findings: list[Finding] = []
@@ -80,7 +99,7 @@ def run_bandit(source_path: Path) -> list[Finding]:
             severity=sev,  # type: ignore[arg-type]
             confidence="likely",
             location=f"{item.get('filename', '')}:{item.get('line_number', 0)}",
-            evidence=str(item.get("test_id", "")) + ": " + str(item.get("issue_text", "")),
+            evidence=_redact_secret_text(str(item.get("test_id", "")) + ": " + str(item.get("issue_text", ""))),
             description=str(item.get("issue_text", "Bandit security issue")),
             remediation="Review and remediate the flagged Python pattern.",
             references=[str(item.get("more_info", "https://bandit.readthedocs.io/"))],
@@ -93,7 +112,7 @@ def run_pip_audit(source_path: Path) -> list[Finding]:
     req_file = source_path / "requirements.txt"
     if not req_file.exists():
         return []
-    data = _run_json_tool(["pip-audit", "-r", str(req_file), "-f", "json"])
+    data, _ = _run_json_tool(["pip-audit", "-r", str(req_file), "-f", "json"])
     if not isinstance(data, dict):
         return []
     findings: list[Finding] = []

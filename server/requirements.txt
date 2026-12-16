@@ -2,6 +2,7 @@ fastapi
 uvicorn 
 pydantic 
 pydantic[email] 
+slowapi
 langchain_ollama 
 langgraph
 selenium

@@ -78,6 +78,35 @@ def scan_runtime_secrets(location: str, dom_text: str, network_bodies: list[str]
     return findings
 
 
+_SENSITIVE_STORAGE_KEY_RE = re.compile(r"(?i)(token|jwt|auth|session|secret|password|apikey|api_key)")
+
+
+def scan_storage_secrets(
+    location: str,
+    local_storage: dict[str, str] | None = None,
+    session_storage: dict[str, str] | None = None,
+) -> list[Finding]:
+    """Inspect localStorage/sessionStorage for sensitive keys, redacting all values."""
+    findings: list[Finding] = []
+    idx = 1
+    for store_name, store in (("localStorage", local_storage or {}), ("sessionStorage", session_storage or {})):
+        for key, val in store.items():
+            if _SENSITIVE_STORAGE_KEY_RE.search(key) or str(val).startswith("eyJ"):
+                findings.append(Finding(
+                    id=f"BR-STOR-{idx:03d}",
+                    module="browser_agent",
+                    category="A02:2021-Cryptographic Failures",
+                    severity="medium",
+                    confidence="likely",
+                    location=location,
+                    evidence=f"Sensitive key '{key}' found in {store_name} (value=[REDACTED]).",
+                    description=f"Sensitive data stored in {store_name} is accessible to client-side JavaScript.",
+                    remediation="Store session credentials in HttpOnly, Secure, SameSite cookies instead of Web Storage.",
+                ))
+                idx += 1
+    return findings
+
+
 def check_admin_routes(context: Any, admin_urls: list[str]) -> list[Finding]:
     """Request admin routes as a low-privilege user and flag accessible responses."""
     findings: list[Finding] = []
@@ -111,6 +140,8 @@ def check_admin_routes(context: Any, admin_urls: list[str]) -> list[Finding]:
 
 def check_idor(context_b: Any, account_a_resources: list[str]) -> list[Finding]:
     """Attempt to access Account A's resource URLs using Account B's browser context."""
+    if not account_a_resources:
+        return []
     findings: list[Finding] = []
     page = context_b.new_page()
     try:
@@ -139,20 +170,42 @@ def check_idor(context_b: Any, account_a_resources: list[str]) -> list[Finding]:
     return findings
 
 
-def attach_scope_route(context: Any, allowed_hosts: set[str]) -> None:
-    """Abort any browser request whose hostname is outside allowed_hosts."""
-    if not allowed_hosts:
-        return
+def attach_scope_route(
+    context: Any,
+    allowed_hosts: set[str],
+    blocked_log: list[str] | None = None,
+) -> None:
+    """Enforce deny-by-default scope routing on a Playwright context and its popups."""
     from urllib.parse import urlparse
 
+    normalized_hosts = {h.lower() for h in allowed_hosts if h}
+
+    def _is_url_allowed(raw_url: str) -> tuple[bool, str]:
+        try:
+            parsed = urlparse(raw_url)
+        except ValueError:
+            return False, "malformed-url"
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if scheme not in ("http", "https") or not host:
+            return False, f"{scheme or 'unknown'}://{host or 'unknown'}"
+        if host not in normalized_hosts:
+            return False, f"{scheme}://{host}"
+        return True, f"{scheme}://{host}"
+
     def _handle_route(route: Any) -> None:
-        host = (urlparse(route.request.url).hostname or "").lower()
-        if host and host not in allowed_hosts:
+        url = getattr(getattr(route, "request", None), "url", "")
+        allowed, redacted_target = _is_url_allowed(url)
+        if not allowed:
+            if blocked_log is not None:
+                blocked_log.append(redacted_target)
             route.abort()
-        else:
-            route.continue_()
+            return
+        route.continue_()
 
     context.route("**/*", _handle_route)
+    if hasattr(context, "on"):
+        context.on("page", lambda page: page.route("**/*", _handle_route) if hasattr(page, "route") else None)
 
 
 def check_session_invalidation(
