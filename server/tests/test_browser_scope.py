@@ -93,3 +93,91 @@ def test_popup_page_inherits_scope_route():
     r_bad = FakeRoute("https://evil.example.org/")
     popup.handler(r_bad)
     assert r_bad.aborted is True
+
+
+def test_unlisted_target_produces_zero_browser_launches(monkeypatch, tmp_path):
+    import socket
+    from unittest.mock import MagicMock
+    from tools.browser.agent import BrowserAgent
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scope.yaml").write_text("allowed_hosts:\n  - api.example.com\n", encoding="utf-8")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, type=0, proto=0, flags=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))
+        ],
+    )
+    mock_pw = MagicMock()
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", mock_pw)
+
+    agent = BrowserAgent()
+    result = agent.run("https://unlisted.example.org")
+    assert mock_pw.call_count == 0
+    assert result == []
+
+
+def test_listed_host_resolving_to_loopback_is_aborted(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, type=0, proto=0, flags=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 443))
+        ],
+    )
+    ctx = FakeContext()
+    blocked: list[str] = []
+    attach_scope_route(ctx, {"api.example.com"}, blocked_log=blocked)
+
+    r = FakeRoute("https://api.example.com/admin?token=secret123")
+    ctx.handler(r)
+    assert r.aborted is True
+    assert r.continued is False
+    assert blocked == ["https://api.example.com"]
+
+
+def test_listed_host_resolving_to_public_ip_continues(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, type=0, proto=0, flags=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))
+        ],
+    )
+    ctx = FakeContext()
+    blocked: list[str] = []
+    attach_scope_route(ctx, {"api.example.com"}, blocked_log=blocked)
+
+    r = FakeRoute("https://api.example.com/health")
+    ctx.handler(r)
+    assert r.continued is True
+    assert r.aborted is False
+    assert blocked == []
+
+
+def test_blocked_log_never_contains_query_string(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, type=0, proto=0, flags=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 443))
+        ],
+    )
+    ctx = FakeContext()
+    blocked: list[str] = []
+    attach_scope_route(ctx, {"api.example.com"}, blocked_log=blocked)
+
+    r = FakeRoute("https://api.example.com/secret?api_key=supersecret&foo=bar")
+    ctx.handler(r)
+    assert r.aborted is True
+    assert len(blocked) == 1
+    assert "api_key" not in blocked[0]
+    assert "supersecret" not in blocked[0]
+    assert "?" not in blocked[0]

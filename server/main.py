@@ -8,6 +8,7 @@ import json
 
 # for handling logging and other stuff 
 import logging
+import os
 import httpx
 
 # for my backend 
@@ -27,6 +28,14 @@ logger = logging.getLogger(__name__)
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from db import ensure_indexes, get_chats_collection, get_users_collection
 from langgraph.errors import GraphRecursionError
+from security.redaction import StreamRedactor, redact_obj, redact_text
+from security.ssrf import (
+    SSRFProtectionError,
+    ScanAuthorization,
+    normalize_host,
+    reset_scan_scope,
+    set_scan_scope,
+)
 
 from llm import AGENT_RECURSION_DETAIL, generate_chat_response, stream_chat_response
 from schemas import (
@@ -42,8 +51,33 @@ from schemas import (
 )
 
 
+class RedactingFormatter(logging.Formatter):
+    """Wraps an existing formatter (or default) and redacts every formatted line."""
+
+    def __init__(self, inner: logging.Formatter | None = None) -> None:
+        super().__init__()
+        self._inner = inner or logging.Formatter()
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_text(self._inner.format(record))
+
+
+def install_log_redaction(loggers: list[logging.Logger] | None = None) -> None:
+    """Attach RedactingFormatter to root, uvicorn, and uvicorn.error handlers."""
+    targets = loggers if loggers is not None else [
+        logging.getLogger(),
+        logging.getLogger("uvicorn"),
+        logging.getLogger("uvicorn.error"),
+    ]
+    for target in targets:
+        for handler in target.handlers:
+            if not isinstance(handler.formatter, RedactingFormatter):
+                handler.setFormatter(RedactingFormatter(handler.formatter))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    install_log_redaction()
     try:
         await asyncio.to_thread(ensure_indexes)
     except Exception as exc:
@@ -194,15 +228,48 @@ async def login(request: Request, payload: LoginRequest) -> AuthResponse:
     return await asyncio.to_thread(_authenticate)
 
 
+def resolve_server_scan_scope(
+    current_user: dict, requested_hosts: list[str]
+) -> ScanAuthorization:
+    """Determine scan authorization and approved scope on the server side."""
+    if not current_user or not current_user.get("_id"):
+        return ScanAuthorization(authorized=False, allowed_hosts=frozenset())
+
+    normalized_requested: set[str] = set()
+    for raw_host in requested_hosts:
+        try:
+            normalized_requested.add(normalize_host(raw_host))
+        except SSRFProtectionError:
+            continue
+
+    server_allowlist_raw = os.getenv("SECUREOPS_ALLOWED_HOSTS", "").strip()
+    if server_allowlist_raw:
+        server_allowed = {
+            normalize_host(h)
+            for h in server_allowlist_raw.split(",")
+            if h.strip()
+        }
+        approved = frozenset(normalized_requested & server_allowed)
+    else:
+        approved = frozenset(normalized_requested)
+
+    if not approved:
+        return ScanAuthorization(authorized=False, allowed_hosts=frozenset())
+
+    return ScanAuthorization(authorized=True, allowed_hosts=approved)
+
+
 @app.post("/chat", response_model=DemoResponse, tags=["chat"])
 async def chat(
     payload: UserQuery, current_user: dict = Depends(get_current_user)
 ) -> DemoResponse:
     """Send a validated chat query to Ollama, persist the turn, and return the reply."""
+    query = redact_text(payload.query)
+    scope_token = set_scan_scope(resolve_server_scan_scope(current_user, payload.scan_hosts))
     try:
         reply = await asyncio.to_thread(
             generate_chat_response,
-            payload.query,
+            query,
             model=payload.model,
             thread_id=payload.thread_id,
         )
@@ -223,7 +290,10 @@ async def chat(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An internal error occurred while generating the response.",
         ) from exc
+    finally:
+        reset_scan_scope(scope_token)
 
+    reply = redact_text(reply)
     user_id = str(current_user["_id"])
     now = datetime.now(timezone.utc)
 
@@ -234,7 +304,7 @@ async def chat(
                     "user_id": user_id,
                     "thread_id": payload.thread_id,
                     "role": "user",
-                    "content": payload.query,
+                    "content": query,
                     "created_at": now,
                 },
                 {
@@ -252,66 +322,62 @@ async def chat(
 
 
 @app.post("/chat/stream", tags=["chat"])
-async def chat_stream(
-    payload: UserQuery, current_user: dict = Depends(get_current_user)
-) -> StreamingResponse:
-    """Stream agent status, tool usage, and response tokens over SSE."""
+def chat_stream(payload: UserQuery, current_user: dict = Depends(get_current_user)) -> StreamingResponse:
     user_id = str(current_user["_id"])
+    query = redact_text(payload.query)
+    scope = resolve_server_scan_scope(current_user, payload.scan_hosts)
 
-    def event_generator():
+    def sse(event: dict) -> str:
+        return f"data: {json.dumps(event)}\n\n"
+
+    async def event_generator():
         chunks: list[str] = []
+        redactor = StreamRedactor()
+        scope_token = set_scan_scope(scope)
+        _sentinel = object()
         try:
-            for event in stream_chat_response(
-                payload.query, model=payload.model, thread_id=payload.thread_id
-            ):
-                if event.get("type") == "error":
-                    yield f"data: {json.dumps(event)}\n\n"
-                    return
+            stream_iter = iter(stream_chat_response(query, model=payload.model, thread_id=payload.thread_id))
+            while True:
+                event = await asyncio.to_thread(next, stream_iter, _sentinel)
+                if event is _sentinel:
+                    break
                 if event.get("type") == "token":
-                    chunks.append(str(event.get("content", "")))
-                yield f"data: {json.dumps(event)}\n\n"
+                    safe = redactor.feed(str(event.get("content", "")))
+                    if safe:
+                        chunks.append(safe)
+                        yield sse({"type": "token", "content": safe})
+                else:
+                    yield sse(redact_obj(event))
         except GraphRecursionError:
-            yield f"data: {json.dumps({'type': 'error', 'detail': AGENT_RECURSION_DETAIL})}\n\n"
+            yield sse({"type": "error", "detail": AGENT_RECURSION_DETAIL})
             return
         except (ConnectionError, httpx.HTTPError, OSError) as exc:
             logger.warning("Ollama stream failed: %s", exc)
-            yield f"data: {json.dumps({'type': 'error', 'detail': 'Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry.'})}\n\n"
+            yield sse({"type": "error", "detail": "Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry."})
             return
         except Exception:
             logger.exception("Unexpected error in /chat/stream")
-            yield f"data: {json.dumps({'type': 'error', 'detail': 'An internal error occurred while generating the response.'})}\n\n"
+            yield sse({"type": "error", "detail": "An internal error occurred while generating the response."})
             return
+        finally:
+            reset_scan_scope(scope_token)
 
-        reply = "".join(chunks)
+        tail = redactor.flush()
+        if tail:
+            chunks.append(tail)
+            yield sse({"type": "token", "content": tail})
+
         now = datetime.now(timezone.utc)
-        get_chats_collection().insert_many(
-            [
-                {
-                    "user_id": user_id,
-                    "thread_id": payload.thread_id,
-                    "role": "user",
-                    "content": payload.query,
-                    "created_at": now,
-                },
-                {
-                    "user_id": user_id,
-                    "thread_id": payload.thread_id,
-                    "role": "assistant",
-                    "content": reply,
-                    "created_at": now,
-                },
-            ]
-        )
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        get_chats_collection().insert_many([
+            {"user_id": user_id, "thread_id": payload.thread_id, "role": "user", "content": query, "created_at": now},
+            {"user_id": user_id, "thread_id": payload.thread_id, "role": "assistant", "content": "".join(chunks), "created_at": now},
+        ])
+        yield sse({"type": "done"})
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )
 
 
@@ -337,7 +403,7 @@ async def list_chats(current_user: dict = Depends(get_current_user)) -> list[Cha
         return [
             ChatThreadSummary(
                 thread_id=row["_id"],
-                last_message=row["last_message"],
+                last_message=redact_text(row["last_message"]),
                 updated_at=row["updated_at"],
             )
             for row in rows
@@ -362,7 +428,7 @@ async def get_chat_history(
         return [
             ChatMessageOut(
                 role=doc["role"],
-                content=doc["content"],
+                content=redact_text(doc["content"]),
                 created_at=doc["created_at"],
             )
             for doc in cursor

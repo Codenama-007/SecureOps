@@ -11,6 +11,14 @@ import auth
 import main
 
 
+class FakeCursor:
+    def __init__(self, docs):
+        self._docs = docs
+
+    def sort(self, field, direction=1):
+        return sorted(self._docs, key=lambda d: d[field], reverse=(direction < 0))
+
+
 class InMemoryCollection:
     def __init__(self):
         self.docs = []
@@ -31,17 +39,14 @@ class InMemoryCollection:
         for doc in docs:
             self.insert_one(doc)
 
-    def find(self, query):
+    def find(self, query=None, projection=None, *args, **kwargs):
+        query = query or {}
         matched = [
             doc
             for doc in self.docs
             if all(doc.get(k) == v for k, v in query.items())
         ]
-        return SimpleNamespace(
-            sort=lambda field, direction: sorted(
-                matched, key=lambda d: d.get(field), reverse=(direction < 0)
-            )
-        )
+        return FakeCursor(matched)
 
     def aggregate(self, pipeline):
         user_id = pipeline[0]["$match"]["user_id"]

@@ -78,9 +78,17 @@ class BrowserAgent:
         collected_findings: list[Finding] = []
         contexts: dict[str, Any] = {}
 
+        from urllib.parse import urlparse
+
+        allowed_hosts = self._load_allowed_hosts(url)
+        target_host = (urlparse(url).hostname or "").lower()
+        if not target_host or target_host not in allowed_hosts:
+            if hasattr(self.memory, "notes"):
+                self.memory.notes.append(f"Refused run: target host '{target_host or 'unknown'}' is not in scope.yaml.")
+            return []
+
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            allowed_hosts = self._load_allowed_hosts(url)
             default_ctx = browser.new_context()
             attach_scope_route(default_ctx, allowed_hosts)
             try:
@@ -160,15 +168,10 @@ class BrowserAgent:
 
     @staticmethod
     def _load_allowed_hosts(target_url: str) -> set[str]:
-        """Load authorized hostnames from scope.yaml if present, plus target_url's host."""
+        """Load authorized hostnames from scope.yaml only."""
         from pathlib import Path
-        from urllib.parse import urlparse
 
         hosts: set[str] = set()
-        parsed_target = urlparse(target_url)
-        if parsed_target.hostname:
-            hosts.add(parsed_target.hostname.lower())
-
         scope_file = Path("scope.yaml")
         if scope_file.is_file():
             try:
@@ -209,21 +212,32 @@ class BrowserAgent:
         return resources
 
     @staticmethod
-    def _perform_logout(context: Any, base_url: str) -> None:
-        """Log out in the given browser context before session replay checks."""
-        from urllib.parse import urljoin
-
+    def _perform_logout(context: Any, base_url: str, memory: Any = None) -> bool:
+        """Find and click a logout control on the page; do not guess /logout."""
         page = context.new_page()
         try:
-            logout_url = urljoin(base_url.rstrip("/") + "/", "logout")
-            page.goto(logout_url, wait_until="domcontentloaded", timeout=10000)
+            page.goto(base_url, wait_until="domcontentloaded", timeout=10000)
+            for text in ("log out", "sign out", "logout"):
+                for role in ("link", "button"):
+                    if hasattr(page, "get_by_role"):
+                        loc = page.get_by_role(role, name=text)
+                        if loc is not None and hasattr(loc, "count") and loc.count() > 0:
+                            loc.first.click()
+                            return True
+            if memory is not None and hasattr(memory, "notes"):
+                memory.notes.append("session check not run: no logout control found")
+            return False
         except Exception:
-            pass
+            if memory is not None and hasattr(memory, "notes"):
+                memory.notes.append("session check not run: no logout control found")
+            return False
         finally:
             page.close()
 
     @staticmethod
     def _perform_login(context: Any, login_url: str, account: TestAccount) -> bool:
+        from tools.browser.lifecycle import verify_login_marker
+
         page = context.new_page()
         try:
             page.goto(login_url, wait_until="domcontentloaded", timeout=15000)
@@ -239,7 +253,11 @@ class BrowserAgent:
             else:
                 pass_input.press("Enter")
             page.wait_for_load_state("domcontentloaded", timeout=10000)
-            return True
+            marker_selector = getattr(account, "login_marker_selector", None)
+            marker_text = getattr(account, "login_marker_text", None)
+            if not marker_selector and not marker_text:
+                return False
+            return verify_login_marker(page, marker_selector=marker_selector, marker_text=marker_text)
         except Exception:
             return False
         finally:

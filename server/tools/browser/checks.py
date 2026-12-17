@@ -108,26 +108,64 @@ def scan_storage_secrets(
 
 
 def check_admin_routes(context: Any, admin_urls: list[str]) -> list[Finding]:
-    """Request admin routes as a low-privilege user and flag accessible responses."""
+    """Request admin routes as a low-privilege user and compare against a nonexistent control route."""
+    import uuid
+    from urllib.parse import urlparse, urlunparse
+
+    from tools.browser.comparator import RouteSnapshot, compare_route_to_control
+
+    if not admin_urls:
+        return []
     findings: list[Finding] = []
     page = context.new_page()
+    controls: dict[str, RouteSnapshot] = {}
     try:
         for admin_url in admin_urls:
+            parsed = urlparse(admin_url)
+            host_key = f"{parsed.scheme}://{parsed.netloc}"
+            if host_key not in controls:
+                ctrl_url = urlunparse(parsed._replace(path=f"/__secops_nonexistent_{uuid.uuid4().hex[:8]}", query="", fragment=""))
+                try:
+                    c_resp = page.goto(ctrl_url, wait_until="domcontentloaded", timeout=10000)
+                    c_status = c_resp.status if c_resp is not None else 0
+                    c_title = page.title() if hasattr(page, "title") else ""
+                    c_text = page.inner_text("body") if hasattr(page, "inner_text") else ""
+                    controls[host_key] = RouteSnapshot(
+                        url=ctrl_url,
+                        final_url=getattr(page, "url", ctrl_url),
+                        status_code=c_status,
+                        title=c_title,
+                        normalized_text=c_text,
+                    )
+                except Exception:
+                    controls[host_key] = RouteSnapshot(url=ctrl_url, final_url=ctrl_url, status_code=404, title="", normalized_text="")
+
             try:
                 resp = page.goto(admin_url, wait_until="domcontentloaded", timeout=10000)
             except Exception:
                 continue
             if resp is None:
                 continue
-            status = resp.status
-            if 200 <= status < 300 and "login" not in page.url.lower():
+            cand = RouteSnapshot(
+                url=admin_url,
+                final_url=getattr(page, "url", admin_url),
+                status_code=resp.status,
+                title=page.title() if hasattr(page, "title") else "",
+                normalized_text=page.inner_text("body") if hasattr(page, "inner_text") else "",
+            )
+            result = compare_route_to_control(
+                cand,
+                controls[host_key],
+                admin_markers=["admin", "dashboard", "users", "settings", "manage", "role"],
+            )
+            if result.verdict == "distinct_protected" and result.matched_markers:
                 findings.append(
                     _make_finding(
                         category="A01:2021 - Broken Access Control",
                         severity="high",
                         confidence="confirmed",
                         location=admin_url,
-                        evidence=f"HTTP {status} returned at {page.url} for low-privilege session.",
+                        evidence=f"HTTP {resp.status} returned at {cand.final_url} ({result.reason}).",
                         description="Admin route is accessible without administrative privileges.",
                         remediation="Enforce server-side role-based access control on all admin routes.",
                         references=["https://owasp.org/Top10/A01_2021-Broken_Access_Control/"],
@@ -178,6 +216,8 @@ def attach_scope_route(
     """Enforce deny-by-default scope routing on a Playwright context and its popups."""
     from urllib.parse import urlparse
 
+    from security.ssrf import SSRFProtectionError, validate_target_url
+
     normalized_hosts = {h.lower() for h in allowed_hosts if h}
 
     def _is_url_allowed(raw_url: str) -> tuple[bool, str]:
@@ -189,7 +229,9 @@ def attach_scope_route(
         host = (parsed.hostname or "").lower()
         if scheme not in ("http", "https") or not host:
             return False, f"{scheme or 'unknown'}://{host or 'unknown'}"
-        if host not in normalized_hosts:
+        try:
+            validate_target_url(raw_url, normalized_hosts)
+        except SSRFProtectionError:
             return False, f"{scheme}://{host}"
         return True, f"{scheme}://{host}"
 

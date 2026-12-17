@@ -142,8 +142,4 @@ class RuleBasedPlanner:
             for r in crawl_data.resource_urls:
                 if any(tok in r.lower() for tok in ("/api/", "/orders", "/users", "/profile", "/account")):
                     urls.append(r)
-        if findings:
-            for f in findings:
-                if f.location.startswith("http") and f.location not in urls:
-                    urls.append(f.location)
         return urls

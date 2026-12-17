@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlencode, urlparse, urlunparse, parse_qs
 
-from tools.backend.http_client import ScopedHttpClient
+from security.ssrf import SSRFProtectionError
+from tools.backend.http_client import ScopeViolationError, ScopedHttpClient
 from tools.frontend.models import Finding
 
 _STACK_TRACE_PATTERNS = re.compile(
@@ -48,6 +49,8 @@ def probe_input_validation(client: ScopedHttpClient, endpoints: list[str]) -> li
                     remediation="Enforce strict input length and type validation.",
                     references=["https://owasp.org/Top10/A03_2021-Injection/"],
                 ))
+        except SSRFProtectionError:
+            raise
         except Exception:
             continue
     return findings
@@ -89,6 +92,8 @@ def probe_error_handling(
                         references=["https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"],
                     ))
                     break
+            except SSRFProtectionError:
+                raise
             except Exception:
                 continue
     return findings
@@ -113,6 +118,8 @@ def probe_sql_injection(client: ScopedHttpClient, endpoints: list[str]) -> list[
                     remediation="Use parameterized queries / prepared statements for all database access.",
                     references=["https://owasp.org/www-community/attacks/SQL_Injection"],
                 ))
+        except SSRFProtectionError:
+            raise
         except Exception:
             continue
     return findings
@@ -139,6 +146,8 @@ def probe_path_traversal(client: ScopedHttpClient, endpoints: list[str]) -> list
                         references=["https://owasp.org/www-community/attacks/Path_Traversal"],
                     ))
                     break
+            except SSRFProtectionError:
+                raise
             except Exception:
                 continue
     return findings
@@ -163,6 +172,8 @@ def probe_command_injection(client: ScopedHttpClient, endpoints: list[str]) -> l
                     remediation="Avoid shell execution; use parameterized APIs and strict input allowlists.",
                     references=["https://owasp.org/www-community/attacks/Command_Injection"],
                 ))
+        except SSRFProtectionError:
+            raise
         except Exception:
             continue
     return findings
@@ -189,28 +200,51 @@ def probe_broken_auth(client: ScopedHttpClient, endpoints: list[str]) -> list[Fi
                         remediation="Enforce authentication and authorization middleware on all protected routes.",
                         references=["https://owasp.org/Top10/A01_2021-Broken_Access_Control/"],
                     ))
+            except SSRFProtectionError:
+                raise
             except Exception:
                 continue
     return findings
+
+
+def _normalize_target_url(target_url: str) -> str:
+    """Validate and normalize target_url, defaulting bare hostnames to https://."""
+    raw = (target_url or "").strip()
+    if not raw:
+        raise ScopeViolationError("target_url must not be empty.")
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ScopeViolationError(f"Invalid target_url: '{target_url}'")
+    return raw
 
 
 def run_blackbox_probes(
     target_url: str,
     endpoints: list[str],
     transport=None,
+    report: dict | None = None,
 ) -> list[Finding]:
     """Run all 6 black-box probe categories against discovered endpoints."""
-    allowed_host = urlparse(target_url).netloc
-    unique_endpoints = list(dict.fromkeys(endpoints or [target_url]))
+    normalized_target = _normalize_target_url(target_url)
+    allowed_host = urlparse(normalized_target).netloc
+    unique_endpoints = list(dict.fromkeys(endpoints or [normalized_target]))
     findings: list[Finding] = []
-    with ScopedHttpClient(allowed_host=allowed_host, transport=transport) as client:
-        for probe in (
-            probe_input_validation,
-            probe_error_handling,
-            probe_sql_injection,
-            probe_path_traversal,
-            probe_command_injection,
-            probe_broken_auth,
-        ):
-            findings.extend(probe(client, unique_endpoints))
+    try:
+        with ScopedHttpClient(allowed_host=allowed_host, transport=transport) as client:
+            for probe in (
+                probe_input_validation,
+                probe_error_handling,
+                probe_sql_injection,
+                probe_path_traversal,
+                probe_command_injection,
+                probe_broken_auth,
+            ):
+                findings.extend(probe(client, unique_endpoints))
+    except SSRFProtectionError:
+        if report is not None:
+            report.setdefault("blocked_by_policy", []).extend(unique_endpoints)
+            return []
+        raise
     return findings

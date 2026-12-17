@@ -467,8 +467,16 @@ def check_cors_policy(data: CrawlData, client=None) -> list[Finding]:
             if resp_headers.get("access-control-allow-origin") == probe_origin:
                 reflected = True
                 headers = resp_headers
-        except Exception:
-            pass
+        except Exception as exc:
+            from core.http_client import ScopeViolationError
+            from security.ssrf import SSRFProtectionError
+
+            if isinstance(exc, (ScopeViolationError, SSRFProtectionError)):
+                import logging
+
+                logging.getLogger(__name__).warning("CORS probe blocked: %s", exc)
+            else:
+                raise
 
     acao = headers.get("access-control-allow-origin", "")
     if not acao:

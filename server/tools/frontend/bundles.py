@@ -15,6 +15,7 @@ import httpx
 import jsbeautifier
 
 from core.http_client import ScopeViolationError, ScopedHttpClient
+from security.ssrf import SSRFProtectionError
 from tools.frontend.analyzers import redact_secret
 from tools.frontend.models import Finding
 
@@ -35,7 +36,7 @@ def _extract_source_mapping_url(script_text: str) -> str | None:
 
 
 _MAX_BUNDLE_BYTES = 5 * 1024 * 1024
-_XSS_SINK_RE = re.compile(r"\b(?:innerHTML|outerHTML|document\.write|eval)\b")
+_XSS_SINK_RE = re.compile(r"(?:\.(?:innerHTML|outerHTML)\s*=|\b(?:eval|document\.write)\s*\()")
 
 
 def format_bundle(raw_text: str) -> str:
@@ -60,11 +61,11 @@ def analyze_bundles(script_bodies: dict[str, str]) -> list[Finding]:
             sink = match.group(0)
             findings.append(
                 Finding(
-                    id=f"FE-XSS-{idx:03d}",
+                    id=f"FE-BUNDLE-XSS-{idx:03d}",
                     module="frontend",
                     category="A03:2021-Injection",
                     severity="medium",
-                    confidence="likely",
+                    confidence="potential",
                     location=script_url,
                     evidence=f"Potential DOM XSS sink '{sink}' in {script_url}",
                     description=f"DOM XSS sink '{sink}' detected in JavaScript bundle.",
@@ -216,13 +217,16 @@ def verify_source_maps(
             map_url = urljoin(script_url, ref)
             try:
                 resp = client.request("GET", map_url)
-            except (ScopeViolationError, Exception):
+            except (ScopeViolationError, SSRFProtectionError) as exc:
+                import logging
+
+                logging.getLogger(__name__).warning("Source map fetch blocked: %s", exc)
                 continue
             if resp.status_code != 200:
                 continue
             try:
                 parsed = json.loads(resp.text)
-            except Exception:
+            except ValueError:
                 continue
             if not isinstance(parsed, dict) or "mappings" not in parsed:
                 continue
