@@ -6,8 +6,11 @@ import { authTerminalEvents } from "@/lib/mock/terminal";
 
 export const metadata: Metadata = {
   title: "Sign in",
-  description:
-    "Sign in to the SecureOps preview. Credentials are validated by a local demo API; no session is created.",
+  description: "Sign in to your SecureOps workspace.",
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function SignInPage() {

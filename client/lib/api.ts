@@ -130,7 +130,7 @@ export async function postAuth(
       ok: false,
       status: 0,
       statusText: "Network Error",
-      message: `Could not reach the backend at ${API_BASE_URL}. Make sure the FastAPI server is running.`,
+      message: "Could not reach the authentication server. Please try again.",
       fieldErrors: {},
     };
   }

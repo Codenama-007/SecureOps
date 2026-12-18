@@ -3,8 +3,11 @@ import { ChatShell } from "@/components/chat/chat-shell";
 
 export const metadata: Metadata = {
   title: "Chat",
-  description:
-    "A frontend-only SecureOps investigation workspace. The assistant, agent runtime, and scanning are not connected.",
+  description: "SecureOps vulnerability scanning and investigation workspace.",
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function ChatPage() {

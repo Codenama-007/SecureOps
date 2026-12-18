@@ -124,3 +124,6 @@ prompt.md
 server/evals/
 
 final_stage/*
+
+lighthouse-report.report.html
+lighthouse-report.report.json

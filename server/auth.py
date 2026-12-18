@@ -16,8 +16,9 @@ from db import get_users_collection
 
 load_dotenv()
 
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES"))
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM") or "HS256"
+_raw_expire = os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES")
+JWT_EXPIRE_MINUTES = int(_raw_expire) if _raw_expire else 60
 JWT_SECRET = os.getenv("JWT_SECRET")
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -25,7 +26,10 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 def _get_jwt_secret() -> str:
     """Return the JWT signing secret from the environment."""
-    return os.getenv("JWT_SECRET") 
+    secret = os.getenv("JWT_SECRET") or JWT_SECRET
+    if not secret:
+        raise RuntimeError("Environment variable 'JWT_SECRET' is not set.")
+    return secret
 
 
 def hash_password(password: str) -> str:

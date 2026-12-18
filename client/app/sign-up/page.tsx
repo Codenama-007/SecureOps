@@ -6,8 +6,11 @@ import { authTerminalEvents } from "@/lib/mock/terminal";
 
 export const metadata: Metadata = {
   title: "Create account",
-  description:
-    "Create a SecureOps demo account. Registration details are validated by a local demo API; no account or data is stored.",
+  description: "Create a SecureOps account.",
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function SignUpPage() {
