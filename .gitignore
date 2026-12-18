@@ -121,4 +121,6 @@ output.md
 problem.md
 prompt.md
 
+server/evals/
+
 final_stage/*

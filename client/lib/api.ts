@@ -308,6 +308,29 @@ export async function streamChat(
   callbacks.onDone?.();
 }
 
+export type ChatThreadSummary = {
+  thread_id: string;
+  last_message: string;
+  updated_at: string;
+};
+
+export async function listChats(): Promise<ChatThreadSummary[]> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/chats`, {
+      method: "GET",
+      headers: {
+        ...authHeaders(),
+      },
+      credentials: "omit",
+    });
+    if (!response.ok) return [];
+    const data: unknown = await response.json().catch(() => []);
+    return Array.isArray(data) ? (data as ChatThreadSummary[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function getChatHistory(
   threadId = "default",
 ): Promise<Array<{ role: string; content: string; created_at: string }>> {

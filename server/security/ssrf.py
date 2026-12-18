@@ -45,6 +45,8 @@ _METADATA_IPS: frozenset[str] = frozenset({
     "fd00:ec2::254",
 })
 
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
 
 class SSRFProtectionError(Exception):
     """Raised when a target URL, IP, DNS resolution, redirect, or scope check fails."""
@@ -133,6 +135,10 @@ def validate_ip_address(ip_str: str) -> ipaddress.IPv4Address | ipaddress.IPv6Ad
     # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
+
+    # Unwrap NAT64 well-known prefix (64:ff9b::/96, RFC 6052)
+    if isinstance(addr, ipaddress.IPv6Address) and addr in _NAT64_PREFIX:
+        addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
 
     if str(addr) in _METADATA_IPS:
         raise SSRFProtectionError(f"Blocked metadata IP address: {addr}")

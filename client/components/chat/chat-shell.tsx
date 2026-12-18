@@ -8,7 +8,12 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { MessageComposer } from "@/components/chat/message-composer";
 import { ChevronDown, Menu } from "@/components/ui/icons";
 import type { ChatMessage } from "@/lib/types";
-import { getChatHistory, streamChat } from "@/lib/api";
+import {
+  getChatHistory,
+  listChats,
+  streamChat,
+  type ChatThreadSummary,
+} from "@/lib/api";
 import {
   clearAuthSession,
   getAccessToken,
@@ -22,6 +27,8 @@ export function ChatShell() {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState("default");
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [isSending, setIsSending] = useState(false);
@@ -52,6 +59,9 @@ export function ChatShell() {
     setAuthChecked(true);
 
     let cancelled = false;
+    listChats().then((items) => {
+      if (!cancelled) setThreads(items);
+    });
     getChatHistory("default").then((history) => {
       if (cancelled || history.length === 0) return;
       setMessages(
@@ -167,17 +177,34 @@ export function ChatShell() {
           },
         },
         selectedModel || undefined,
+        activeThreadId,
       );
     } finally {
       setIsSending(false);
+      listChats().then((items) => setThreads(items));
     }
   }
 
   function handleNewInvestigation() {
+    setActiveThreadId(crypto.randomUUID());
     setMessages([]);
     setDraft("");
     setSidebarOpen(false);
     inputRef.current?.focus();
+  }
+
+  async function handleSelectThread(threadId: string) {
+    setActiveThreadId(threadId);
+    setSidebarOpen(false);
+    const history = await getChatHistory(threadId);
+    setMessages(
+      history.map((item) => ({
+        id: crypto.randomUUID(),
+        role: item.role === "user" ? "user" : "system",
+        content: item.content,
+        time: formatTime(),
+      })),
+    );
   }
 
   return (
@@ -186,6 +213,9 @@ export function ChatShell() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onNewInvestigation={handleNewInvestigation}
+        threads={threads}
+        activeThreadId={activeThreadId}
+        onSelectThread={handleSelectThread}
         user={user}
         onSignOut={handleSignOut}
       />
@@ -205,17 +235,11 @@ export function ChatShell() {
 
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold text-ink">
-              New investigation
+              Security Investigation
             </h1>
-            <p className="truncate font-mono text-[10px] uppercase tracking-[0.14em] text-slate-500">
-              Demo workspace · AI not connected
-            </p>
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <span className="hidden rounded-full border border-accent/25 bg-accent/[0.07] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-accent sm:inline-flex">
-              Demo
-            </span>
             <button
               type="button"
               onClick={() => setActivityOpen((value) => !value)}

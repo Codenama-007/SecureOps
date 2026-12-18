@@ -49,8 +49,7 @@ export function ActivityPanel({ open, onClose }: ActivityPanelProps) {
         <div className="scrollbar-thin flex-1 overflow-y-auto p-4">
           <Terminal
             title="investigation.log"
-            subtitle="Frontend demo"
-            status="demo"
+            subtitle="Live session"
             events={activityTerminalEvents}
             animate
           />

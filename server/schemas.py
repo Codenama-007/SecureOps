@@ -101,7 +101,15 @@ class UserQuery(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
     model: str | None = Field(default=None, min_length=1, max_length=120)
     thread_id: str = Field(default="default", min_length=1, max_length=128)
-    scan_hosts: list[str] = Field(default_factory=list)
+    scan_hosts: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("scan_hosts")
+    @classmethod
+    def validate_scan_hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not isinstance(host, str) or len(host.strip()) == 0 or len(host) > 255:
+                raise ValueError("Each scan host must be 1 to 255 characters.")
+        return value
 
     @field_validator("query")
     @classmethod

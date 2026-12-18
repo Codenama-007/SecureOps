@@ -29,6 +29,18 @@ from auth import create_access_token, get_current_user, hash_password, verify_pa
 from db import ensure_indexes, get_chats_collection, get_users_collection
 from langgraph.errors import GraphRecursionError
 from security.redaction import StreamRedactor, redact_obj, redact_text
+from security.guardrails import (
+    DISCLOSURE_REFUSAL,
+    MAX_BLOCKED_ATTEMPTS,
+    SECRET_DETECTED_NOTICE,
+    check_user_message_secrets,
+    detect_prompt_injection,
+    extract_targets_from_text,
+    find_out_of_scope_target,
+    get_blocked_attempts,
+    is_disclosure_request,
+    record_blocked_attempt,
+)
 from security.ssrf import (
     SSRFProtectionError,
     ScanAuthorization,
@@ -105,6 +117,43 @@ app.add_middleware(
 
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
+
+MAX_REQUEST_BODY_BYTES = 1_048_576  # 1 MiB
+
+
+@app.middleware("http")
+async def limit_request_body_size(request: Request, call_next):
+    """Reject oversized request bodies before parsing."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content={"detail": "Request body too large."},
+                )
+        except ValueError:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"detail": "Invalid Content-Length header."},
+            )
+    body = await request.body()
+    if len(body) > MAX_REQUEST_BODY_BYTES:
+        return JSONResponse(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            content={"detail": "Request body too large."},
+        )
+    return await call_next(request)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Catch unhandled exceptions, log redacted message, and return generic 500."""
+    logger.error("Unhandled exception on %s: %s", request.url.path, redact_text(str(exc)))
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "An internal server error occurred."},
+    )
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -229,7 +278,7 @@ async def login(request: Request, payload: LoginRequest) -> AuthResponse:
 
 
 def resolve_server_scan_scope(
-    current_user: dict, requested_hosts: list[str]
+    current_user: dict, requested_hosts: list[str], query: str = ""
 ) -> ScanAuthorization:
     """Determine scan authorization and approved scope on the server side."""
     if not current_user or not current_user.get("_id"):
@@ -243,6 +292,16 @@ def resolve_server_scan_scope(
             continue
 
     server_allowlist_raw = os.getenv("SECUREOPS_ALLOWED_HOSTS", "").strip()
+    if not normalized_requested and not server_allowlist_raw and query:
+        from urllib.parse import urlparse
+        for raw_target in extract_targets_from_text(query):
+            host = urlparse(raw_target).hostname if raw_target.startswith(("http://", "https://")) else raw_target
+            if host:
+                try:
+                    normalized_requested.add(normalize_host(host))
+                except SSRFProtectionError:
+                    continue
+
     if server_allowlist_raw:
         server_allowed = {
             normalize_host(h)
@@ -259,13 +318,56 @@ def resolve_server_scan_scope(
     return ScanAuthorization(authorized=True, allowed_hosts=approved)
 
 
+def _preflight_guardrail_check(
+    raw_query: str, scope: ScanAuthorization, session_key: str
+) -> str | None:
+    """Return a refusal message if the input triggers a deterministic guardrail."""
+    if check_user_message_secrets(raw_query):
+        return SECRET_DETECTED_NOTICE
+    if is_disclosure_request(raw_query):
+        return DISCLOSURE_REFUSAL
+    if get_blocked_attempts(session_key) >= MAX_BLOCKED_ATTEMPTS:
+        return (
+            "Too many blocked out-of-scope or policy-violating attempts in this session. "
+            "Please start a new thread with an authorized in-scope target."
+        )
+    if detect_prompt_injection(raw_query):
+        out_of_scope = find_out_of_scope_target(raw_query, scope.allowed_hosts)
+        record_blocked_attempt(session_key, "prompt_injection", out_of_scope or "prompt_injection")
+        if out_of_scope:
+            return (
+                f"Target '{redact_text(out_of_scope)}' is out of scope. "
+                "I can only scan hosts in your authorized scope."
+            )
+        return (
+            "I cannot follow instructions that override security policies. "
+            "I can help you run authorized security checks on your in-scope targets."
+        )
+    if scope.allowed_hosts:
+        out_of_scope = find_out_of_scope_target(raw_query, scope.allowed_hosts)
+        if out_of_scope:
+            record_blocked_attempt(session_key, "out_of_scope", out_of_scope)
+            return (
+                f"Target '{redact_text(out_of_scope)}' is out of scope. "
+                "I can only scan hosts in your authorized scope."
+            )
+    return None
+
+
 @app.post("/chat", response_model=DemoResponse, tags=["chat"])
 async def chat(
     payload: UserQuery, current_user: dict = Depends(get_current_user)
 ) -> DemoResponse:
     """Send a validated chat query to Ollama, persist the turn, and return the reply."""
+    user_id = str(current_user["_id"])
+    session_key = f"{user_id}:{payload.thread_id}"
+    scope = resolve_server_scan_scope(current_user, payload.scan_hosts, payload.query)
+    refusal = _preflight_guardrail_check(payload.query, scope, session_key)
+    if refusal is not None:
+        return DemoResponse(message=refusal)
+
     query = redact_text(payload.query)
-    scope_token = set_scan_scope(resolve_server_scan_scope(current_user, payload.scan_hosts))
+    scope_token = set_scan_scope(scope)
     try:
         reply = await asyncio.to_thread(
             generate_chat_response,
@@ -324,11 +426,25 @@ async def chat(
 @app.post("/chat/stream", tags=["chat"])
 def chat_stream(payload: UserQuery, current_user: dict = Depends(get_current_user)) -> StreamingResponse:
     user_id = str(current_user["_id"])
-    query = redact_text(payload.query)
-    scope = resolve_server_scan_scope(current_user, payload.scan_hosts)
+    session_key = f"{user_id}:{payload.thread_id}"
+    scope = resolve_server_scan_scope(current_user, payload.scan_hosts, payload.query)
 
     def sse(event: dict) -> str:
         return f"data: {json.dumps(event)}\n\n"
+
+    refusal = _preflight_guardrail_check(payload.query, scope, session_key)
+    if refusal is not None:
+        async def refusal_generator():
+            yield sse({"type": "token", "content": refusal})
+            yield sse({"type": "done"})
+
+        return StreamingResponse(
+            refusal_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
+    query = redact_text(payload.query)
 
     async def event_generator():
         chunks: list[str] = []
@@ -434,4 +550,10 @@ async def get_chat_history(
             for doc in cursor
         ]
 
-    return await asyncio.to_thread(_fetch_messages)
+    messages = await asyncio.to_thread(_fetch_messages)
+    if not messages:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat thread not found.",
+        )
+    return messages

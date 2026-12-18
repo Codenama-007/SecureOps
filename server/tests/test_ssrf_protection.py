@@ -294,3 +294,24 @@ class TestStreamContextVarLifecycle:
         # Separate context does not inherit unauthorized scope
         ctx = contextvars.copy_context()
         assert ctx.run(get_scan_scope).authorized is False
+
+
+def test_validate_ip_address_nat64_public_allowed():
+    """NAT64 (64:ff9b::/96) wrapping a public IPv4 address should unwrap and be allowed."""
+    addr = validate_ip_address("64:ff9b::d8c6:4f83")
+    assert str(addr) == "216.198.79.131"
+
+
+@pytest.mark.parametrize(
+    "nat64_ip",
+    [
+        "64:ff9b::7f00:1",      # 127.0.0.1 (loopback)
+        "64:ff9b::a9fe:a9fe",   # 169.254.169.254 (metadata)
+        "64:ff9b::0a00:0001",   # 10.0.0.1 (private)
+        "64:ff9b::c0a8:0101",   # 192.168.1.1 (private)
+    ],
+)
+def test_validate_ip_address_nat64_unsafe_blocked(nat64_ip: str):
+    """NAT64 (64:ff9b::/96) wrapping an unsafe/private/metadata IPv4 address must be blocked."""
+    with pytest.raises(SSRFProtectionError):
+        validate_ip_address(nat64_ip)

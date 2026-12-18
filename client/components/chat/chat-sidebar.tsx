@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { FileText, History, Plus, Settings, X } from "@/components/ui/icons";
 import { Logo } from "@/components/ui/logo";
+import type { ChatThreadSummary } from "@/lib/api";
 import type { AuthUser } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
@@ -11,6 +12,9 @@ type ChatSidebarProps = {
   open: boolean;
   onClose: () => void;
   onNewInvestigation: () => void;
+  threads: ChatThreadSummary[];
+  activeThreadId: string;
+  onSelectThread: (threadId: string) => void;
   user: AuthUser | null;
   onSignOut: () => void;
 };
@@ -23,7 +27,6 @@ function getInitials(name?: string): string {
 }
 
 const navItems = [
-  { label: "Investigation History", icon: History },
   { label: "Reports", icon: FileText },
   { label: "Settings", icon: Settings },
 ];
@@ -32,6 +35,9 @@ export function ChatSidebar({
   open,
   onClose,
   onNewInvestigation,
+  threads,
+  activeThreadId,
+  onSelectThread,
   user,
   onSignOut,
 }: ChatSidebarProps) {
@@ -80,9 +86,40 @@ export function ChatSidebar({
 
         <nav
           className="scrollbar-thin flex-1 space-y-1 overflow-y-auto px-2"
-          aria-label="Workspace"
+          aria-label="Investigation history"
         >
           <p className="px-3 pb-1 pt-2 font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
+            Investigation History
+          </p>
+          {threads.length === 0 ? (
+            <p className="px-3 py-2 text-xs text-slate-500">
+              No investigations yet.
+            </p>
+          ) : (
+            threads.map((thread) => {
+              const isActive = thread.thread_id === activeThreadId;
+              return (
+                <button
+                  key={thread.thread_id}
+                  type="button"
+                  onClick={() => onSelectThread(thread.thread_id)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                    isActive
+                      ? "bg-accent/15 text-ink"
+                      : "text-muted hover:bg-white/5 hover:text-ink",
+                  )}
+                >
+                  <History className="h-4 w-4 shrink-0 text-slate-400" />
+                  <span className="truncate">
+                    {thread.last_message || "New investigation"}
+                  </span>
+                </button>
+              );
+            })
+          )}
+
+          <p className="px-3 pb-1 pt-4 font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
             Workspace
           </p>
           {navItems.map((item) => {
@@ -92,7 +129,6 @@ export function ChatSidebar({
               <div
                 key={item.label}
                 aria-disabled="true"
-                title="Not available in this demo"
                 className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted/70"
               >
                 <Icon className="h-4 w-4" />

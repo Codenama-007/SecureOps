@@ -23,8 +23,8 @@ export function ChatThread({ messages, onPickPrompt }: ChatThreadProps) {
           content="Oh, hello world!"
         />
         <p className="px-1 text-xs text-muted">
-          Demo workspace — the assistant is not connected. Messages stay in this
-          browser tab.
+          Start a security investigation by entering a target URL or scan
+          request below.
         </p>
 
         {messages.map((message) => (
@@ -34,7 +34,7 @@ export function ChatThread({ messages, onPickPrompt }: ChatThreadProps) {
         {messages.length === 0 && (
           <div className="mt-2 rounded-xl border border-dashed border-line bg-card/40 p-4">
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
-              Try a demo prompt
+              Suggested prompts
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               {chatPromptSuggestions.map((prompt) => (
