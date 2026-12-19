@@ -381,10 +381,10 @@ async def chat(
             detail=AGENT_RECURSION_DETAIL,
         ) from exc
     except (ConnectionError, httpx.HTTPError, OSError) as exc:
-        logger.warning("Ollama request failed: %s", exc)
+        logger.warning("LLM request failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry.",
+            detail="LLM service is unavailable or rate-limited. Check API keys and retry.",
         ) from exc
     except Exception as exc:
         logger.exception("Unexpected error in /chat")
@@ -468,8 +468,8 @@ def chat_stream(payload: UserQuery, current_user: dict = Depends(get_current_use
             yield sse({"type": "error", "detail": AGENT_RECURSION_DETAIL})
             return
         except (ConnectionError, httpx.HTTPError, OSError) as exc:
-            logger.warning("Ollama stream failed: %s", exc)
-            yield sse({"type": "error", "detail": "Local LLM service is unavailable or disconnected. Make sure Ollama is running and retry."})
+            logger.warning("LLM stream failed: %s", exc)
+            yield sse({"type": "error", "detail": "LLM service is unavailable or rate-limited. Check API keys and retry."})
             return
         except Exception:
             logger.exception("Unexpected error in /chat/stream")

@@ -3,7 +3,8 @@ uvicorn
 pydantic 
 pydantic[email] 
 slowapi
-langchain_ollama 
+langchain-groq
+langchain-google-genai
 langgraph
 selenium
 playwright 

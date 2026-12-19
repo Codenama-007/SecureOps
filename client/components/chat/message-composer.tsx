@@ -1,8 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, type KeyboardEvent, type RefObject } from "react";
 import { Send } from "@/components/ui/icons";
-import { fetchOllamaModels } from "@/lib/api";
+
+const AVAILABLE_MODELS = [
+  { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq)" },
+  { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+] as const;
 
 type MessageComposerProps = {
   value: string;
@@ -23,29 +28,11 @@ export function MessageComposer({
   onModelChange,
   isSending = false,
 }: MessageComposerProps) {
-  const [models, setModels] = useState<string[]>([]);
-  const [loadingModels, setLoadingModels] = useState(true);
-  const [modelError, setModelError] = useState<string | null>(null);
-
-  const loadModels = useCallback(async () => {
-    setLoadingModels(true);
-    setModelError(null);
-    const result = await fetchOllamaModels();
-    if (!result.ok) {
-      setModels([]);
-      setModelError(result.error ?? "Ollama unavailable");
-    } else {
-      setModels(result.models);
-      if (result.models.length > 0 && !selectedModel && onModelChange) {
-        onModelChange(result.models[0]);
-      }
-    }
-    setLoadingModels(false);
-  }, [onModelChange, selectedModel]);
-
   useEffect(() => {
-    void loadModels();
-  }, [loadModels]);
+    if (!selectedModel && onModelChange) {
+      onModelChange(AVAILABLE_MODELS[0].id);
+    }
+  }, [onModelChange, selectedModel]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (
@@ -83,40 +70,19 @@ export function MessageComposer({
           className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm leading-6 text-ink placeholder:text-slate-500 focus:outline-none"
         />
         <div className="flex shrink-0 items-center gap-1.5">
-          <div className="flex items-center gap-1">
-            <select
-              aria-label="Local Ollama model"
-              value={selectedModel}
-              onChange={(event) => onModelChange?.(event.target.value)}
-              disabled={loadingModels || models.length === 0}
-              title={modelError ?? "Select a local Ollama model"}
-              className="h-10 max-w-[150px] truncate rounded-lg border border-line bg-app px-2 text-xs text-ink focus:border-accent/50 focus:outline-none disabled:opacity-50"
-            >
-              {loadingModels ? (
-                <option value="">Loading models…</option>
-              ) : modelError ? (
-                <option value="">Ollama offline</option>
-              ) : models.length === 0 ? (
-                <option value="">No models</option>
-              ) : (
-                models.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))
-              )}
-            </select>
-            <button
-              type="button"
-              onClick={() => void loadModels()}
-              disabled={loadingModels}
-              aria-label="Refresh Ollama models"
-              title="Refresh local Ollama models"
-              className="grid h-10 w-8 place-items-center rounded-lg border border-line bg-app text-xs text-muted transition-colors hover:border-accent/40 hover:text-ink disabled:opacity-40"
-            >
-              ↻
-            </button>
-          </div>
+          <select
+            aria-label="LLM model"
+            value={selectedModel || AVAILABLE_MODELS[0].id}
+            onChange={(event) => onModelChange?.(event.target.value)}
+            title="Select an LLM model"
+            className="h-10 max-w-[180px] truncate rounded-lg border border-line bg-app px-2 text-xs text-ink focus:border-accent/50 focus:outline-none"
+          >
+            {AVAILABLE_MODELS.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+              </option>
+            ))}
+          </select>
           <button
             type="submit"
             disabled={!value.trim() || isSending}
@@ -128,8 +94,7 @@ export function MessageComposer({
         </div>
       </div>
       <p className="mx-auto mt-2 w-full max-w-3xl text-[11px] text-slate-500">
-        Enter to send · Shift + Enter for a new line · Local Ollama
-        {modelError ? ` · ${modelError}` : ""}
+        Enter to send · Shift + Enter for a new line
       </p>
     </form>
   );

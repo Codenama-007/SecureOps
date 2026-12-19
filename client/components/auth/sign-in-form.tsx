@@ -19,7 +19,6 @@ export function SignInForm() {
   const [errors, setErrors] = useState<FieldErrors<SignInValues>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [result, setResult] = useState<AuthApiResult | null>(null);
-  const [forgotNote, setForgotNote] = useState<string | null>(null);
 
   function update(field: keyof SignInValues, value: string) {
     setValues((current) => ({ ...current, [field]: value }));
@@ -90,24 +89,7 @@ export function SignInForm() {
           onChange={(event) => update("password", event.target.value)}
           error={errors.password}
           disabled={isSubmitting}
-          labelRight={
-            <button
-              type="button"
-              onClick={() =>
-                setForgotNote("Password recovery is not available in this demo.")
-              }
-              className="rounded text-xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              Forgot password?
-            </button>
-          }
         />
-
-        {forgotNote && (
-          <p role="status" className="text-xs text-slate-400">
-            {forgotNote}
-          </p>
-        )}
 
         <Button type="submit" className="w-full" disabled={isSubmitting}>
           {isSubmitting ? (
